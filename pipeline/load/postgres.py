@@ -131,13 +131,15 @@ def upsert_award(conn: psycopg.Connection, award: AwardRecord, stats: LoadStats)
         """
         INSERT INTO awards (recipient_id, agency_id, amount, signed_at, description, url,
                             raw_text, extraction, extraction_model,
-                            source, source_id, fetched_at)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                            source, source_id, fetched_at, kind, ends_at)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         ON CONFLICT (source, source_id) DO UPDATE SET
             recipient_id = EXCLUDED.recipient_id,
             agency_id = EXCLUDED.agency_id,
             amount = EXCLUDED.amount,
             signed_at = EXCLUDED.signed_at,
+            kind = EXCLUDED.kind,
+            ends_at = COALESCE(EXCLUDED.ends_at, awards.ends_at),
             description = EXCLUDED.description,
             url = EXCLUDED.url,
             raw_text = COALESCE(EXCLUDED.raw_text, awards.raw_text),
@@ -159,6 +161,8 @@ def upsert_award(conn: psycopg.Connection, award: AwardRecord, stats: LoadStats)
             award.source,
             award.source_id,
             award.fetched_at or datetime.now(UTC),
+            award.kind,
+            award.ends_at,
         ),
     ).fetchone()
     stats.record("awards", inserted)

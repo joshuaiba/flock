@@ -27,10 +27,14 @@ class AwardRecord(BaseModel):
     source: str
     source_id: str
     fetched_at: datetime
+    # "vehicle": an IDIQ, BOA or BPA. It obligates nothing itself (amount is
+    # None) and sets the ceiling its orders are placed under.
+    kind: Literal["award", "vehicle"] = "award"
     recipient: OrgRef | None = None
     agency: OrgRef | None = None
     amount: Decimal | None = None
     signed_at: date | None = None
+    ends_at: date | None = None  # a vehicle's last day to order
     description: str | None = None
     url: str | None = None
     # All awardees; the loader writes (award, awarded_to, org) edges for each.
