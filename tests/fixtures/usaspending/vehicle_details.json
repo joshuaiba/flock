@@ -1,0 +1,67 @@
+{
+ "CONT_IDV_W9128Z26DA001_9700": {
+  "detail": {
+   "generated_unique_award_id": "CONT_IDV_W9128Z26DA001_9700",
+   "category": "idv",
+   "type": "IDV_B_C",
+   "type_description": "INDEFINITE DELIVERY / DEFINITE QUANTITY",
+   "piid": "W9128Z26DA001",
+   "description": "ANDURIL ENTERPRISE CONTRACT - DECENTRALIZED GOVERNMENT-WIDE SINGLE-AWARD INDEFINITE DELIVERY, INDEFINITE QUANTITY (IDIQ) PROVIDING THE FULL-SUITE OF ANDURIL TECHNOLOGY SOLUTIONS, INCLUDING HARDWARE, SOFTWARE, INTEGRATION, AND SUPPORT SERVICES.",
+   "total_obligation": 0.0,
+   "base_and_all_options": 20000000000.0,
+   "date_signed": "2026-03-13",
+   "period_of_performance": {
+    "start_date": "2026-03-13",
+    "end_date": "2036-03-12",
+    "last_modified_date": "2026-08-28",
+    "potential_end_date": null
+   },
+   "latest_transaction_contract_data": {
+    "idv_type_description": "IDC",
+    "type_of_idc_description": "INDEFINITE DELIVERY / DEFINITE QUANTITY",
+    "multiple_or_single_award_description": "SINGLE AWARD"
+   }
+  },
+  "amounts": {
+   "generated_unique_award_id": "CONT_IDV_W9128Z26DA001_9700",
+   "child_idv_count": 0,
+   "child_award_count": 13,
+   "child_award_total_obligation": 257665556.1,
+   "child_award_base_and_all_options_value": 323016543.52,
+   "grandchild_award_count": 0,
+   "grandchild_award_total_obligation": 0.0
+  }
+ },
+ "CONT_IDV_N0002424D6306_9700": {
+  "detail": {
+   "generated_unique_award_id": "CONT_IDV_N0002424D6306_9700",
+   "category": "idv",
+   "type": "IDV_B_B",
+   "type_description": "INDEFINITE DELIVERY / INDEFINITE QUANTITY",
+   "piid": "N0002424D6306",
+   "description": "MAC IDIQ FOR THE UNMANNED SURFACE VEHICLE FAMILY OF SYSTEMS. CLINS 1000-1499",
+   "total_obligation": 0.0,
+   "base_and_all_options": 982100000.0,
+   "date_signed": "2024-06-14",
+   "period_of_performance": {
+    "start_date": "2024-06-14",
+    "end_date": "2029-04-30",
+    "last_modified_date": "2025-04-21",
+    "potential_end_date": null
+   },
+   "latest_transaction_contract_data": {
+    "idv_type_description": "IDC",
+    "type_of_idc_description": "INDEFINITE DELIVERY / INDEFINITE QUANTITY",
+    "multiple_or_single_award_description": "MULTIPLE AWARD"
+   }
+  },
+  "amounts": {
+   "generated_unique_award_id": "CONT_IDV_N0002424D6306_9700",
+   "child_idv_count": 0,
+   "child_award_count": 1,
+   "child_award_total_obligation": 1000.0,
+   "grandchild_award_count": 0,
+   "grandchild_award_total_obligation": 0.0
+  }
+ }
+}
