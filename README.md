@@ -57,8 +57,40 @@ classifier, then entity resolution. See
 
 | Source | What | Notes |
 | --- | --- | --- |
-| `usaspending` | DoD contract awards matching `config/keywords.yaml` | No key. DoD data is published ~90 days after signing, so we look back 180 days nightly and let idempotent upserts pick up late records. |
+| `usaspending` | DoD contract awards, and the contract vehicles they are ordered under, matched two ways from `config/keywords.yaml`: by keyword in the award's text, and by recipient for a watchlist of companies whose business is autonomy | No key. DoD data is published ~90 days after signing, so we look back 180 days nightly and let idempotent upserts pick up late records. See [What is fetched from USAspending](#what-is-fetched-from-usaspending). |
 | `dod_contracts` | Daily DoD contract announcements (≥ $7.5M), split into paragraphs and extracted with `llm.extract` | New days are found via the war.gov RSS feed. Article pages return 403 (Akamai) to non-browser clients, so pages come from (1) a polite direct fetch, (2) Bright Data Web Unlocker **only if** `BRIGHTDATA_API_KEY` + `BRIGHTDATA_ZONE` are set, or (3) HTML saved from a browser into `data/inbox/dod_contracts/`. The raw paragraph is stored next to its extraction (`awards.raw_text`, `awards.extraction`). |
+
+### What is fetched from USAspending
+
+A keyword search alone makes the largest companies look small. Anduril's
+biggest orders read "ROADRUNNER, ANVIL AND QUASAR PACKAGES" and "CUXS
+HARDWARE": no keyword matches, so on 2026-12-05 keywords caught 38 of its 274
+Defense contracts since FY2020. And its headline contracts are not awards at
+all. Three things fix that:
+
+- **A recipient watchlist** (`usaspending_recipients` in
+  `config/keywords.yaml`): every award to those companies is fetched whatever
+  its description says. The classifier still decides what is kept, and reads
+  each award with its recipient's name on the first line. Diversified primes
+  are left to the keywords on purpose: most of what they sell is not autonomy.
+- **Contract vehicles** (IDIQs, BOAs, BPAs: `awards.kind = 'vehicle'`,
+  `migrations/010`). A vehicle obligates nothing itself; it sets the ceiling
+  its orders are placed under. `pipeline/sources/usaspending/vehicles.py`
+  looks up each kept vehicle's ceiling, how many orders it has and what they
+  have obligated (two requests each, weekly). The Anduril Enterprise Contract
+  is one: a $20B ceiling with $258M ordered when this was written. A ceiling is
+  not money paid, so vehicles are in **no** dollar total, flow or signal. They
+  have their own list (`GET /api/vehicles`, "Largest contracts" on the Forum)
+  and a section on each organization's page. A vehicle awarded to several
+  companies repeats the program's ceiling on each, and is marked `shared`.
+- **A longer lookback, in slices.** One query returns at most 10,000 rows and
+  says nothing when more match, so the lookback is cut into 180-day slices and
+  a slice that reaches the cap fails loudly. The API also refuses a query that
+  names more than about twenty recipients, so the watchlist is asked eight
+  names at a time.
+
+A backfill is a manual run of the nightly workflow with a long lookback; see
+[Scheduled runs](#scheduled-runs).
 
 ### Fetching policy
 
@@ -134,7 +166,7 @@ setting and Display → Motion → Off still all of it, the ink-in included.
 | Screen | Path | What it shows |
 | --- | --- | --- |
 | Landing | `/` | First the lake: the engraved lakeside village along the bottom, two boats on its lake, the flock in the open sky (award birds in copper, solicitation birds in the text color; clicking one opens its company), and over it the window's headline ("Army, Air Force and Defense Logistics paid 90% of autonomy dollars"). Then a star chart of the same awards: agencies on the outer ring, missions as sectors, companies as stars, an arc for every agency → company flow, and the newest awards on record as copper arcs that open their source record. "Play the narrated tour" walks the chart in six paragraphs, set beside it. Under it: the newest awards as a feed, three ways into the graph (each thumbnail drawn from the same data), the top recipients, and companies per mission; then About, under a ghost of the Pergamon Altar's frieze |
-| The Forum | `/forum` | The signals dashboard: the summary row, where the money went (award dollars by category family, as parts of a whole), momentum, stage transitions, topic heat, largest awards, funding by category, agency appetite and watchlist changes, over 30 days, 90 days or 1 year, for all categories or one. Engraved figures stand in the side margins on a wide window |
+| The Forum | `/forum` | The signals dashboard: the summary row, where the money went (award dollars by category family, as parts of a whole), momentum, stage transitions, topic heat, the largest contracts (vehicles by ceiling, with what has been ordered under each; not windowed), largest awards, funding by category, agency appetite and watchlist changes, over 30 days, 90 days or 1 year, for all categories or one. Engraved figures stand in the side margins on a wide window |
 | Leaderboards | `/forum/leaderboards` | The full rankings behind the Forum's panels |
 | Graph explorer | `/graph` | One answer from `GET /api/flows`, drawn three ways. **Flow** (the default): a three-column Sankey, Agency → Mission → Recipient, bands as wide as their dollars; selecting a node turns its bands copper, hovering a band isolates it, and the long tail of companies folds into "All other companies (n)", which opens on click. **Constellation**: one company or agency at the center, who it trades dollars with on ring 1, who else they trade with on ring 2 (1 or 2 hops), the rest ghosted; clicking any node re-centers. **Timeline**: a tick per award, a row per mission. A filter rail (window, missions, agency, minimum award), an inspector whose every figure leads to the award records behind it and their USAspending pages, a timeline strip whose brush narrows every view, and "New since your last visit". The window, view, selection and filters are in the address (`?window=90d&view=constellation&focus=org:12`) |
 | Entity page | `/entity/<id>` | An organization, its name as the hero: its signals for the last 90 days (dollars, rank, stage reached, the last award), path to production as one line with dates and the time between stages, awards, who pays it, sources |
@@ -522,13 +554,29 @@ against recorded fixtures in `tests/fixtures/`.
 ## Scheduled runs
 
 `.github/workflows/nightly.yml` runs daily at 09:00 UTC (and on manual
-dispatch): migrate → USAspending → DoD announcements → classifier → resolve.
+dispatch): migrate → USAspending → DoD announcements → classifier → vehicle
+ceilings → resolve → signals.
 It writes a job summary with new-row counts per step, table totals, and a
 resolution section (runs, merges, pending, tokens, failed runs), and uploads
 `data/raw/` as a 90-day artifact. USAspending and the classifier are
 required. The DoD step is non-blocking because its pages are usually 403.
 The resolve step is non-blocking too: it is new and SAM.gov access is
 optional.
+
+**Backfilling.** A manual dispatch takes inputs, all optional:
+
+| Input | Default | For a backfill |
+| --- | --- | --- |
+| `lookback_days` | 180 | How far back USAspending is searched. 3360 reaches FY2018. |
+| `classify_limit` | 1000 | Entities the classifier judges this run. It takes vehicles first, then awards by dollars, so a run cut short has judged the largest. |
+| `classify_workers` | 1 | Classifier processes side by side. Model calls are the slow part; 8 makes a pass of tens of thousands take about an hour. |
+| `llm_min_interval` | `LLM_MIN_INTERVAL`, or 1 | Seconds between one process's model calls. 0.2 for a backfill. |
+| `vehicle_limit` | 500 | Vehicles whose ceilings are looked up this run. |
+
+The classifier does not start once the month's estimated spend has reached
+`MONTHLY_LLM_BUDGET_USD`; whatever a pass did not reach is still a candidate
+on the next run, nightly or manual. A changed description or recipient name is judged again; nothing else
+is.
 
 Repository **secrets**:
 
