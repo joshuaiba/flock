@@ -243,6 +243,7 @@ def render(
     if u := stats.get("usaspending"):
         details.append(
             f"- **usaspending**: {u.get('records', 0)} records in window"
+            f" ({u.get('vehicles', 0)} of them contract vehicles)"
             f"{'' if u.get('fetched', True) else ' (reused same-day snapshot)'}"
         )
     if d := stats.get("dod_contracts"):
@@ -259,7 +260,13 @@ def render(
         details.append(
             f"- **classifier**: {c.get('candidates', 0)} classified, "
             f"{c.get('positive', 0)} autonomy, {c.get('failed', 0)} failed"
+            + (f", over {c['workers']} processes" if c.get("workers") else "")
             + _llm_notes(c, bool(c.get("stopped")))
+        )
+    if v := stats.get("vehicles"):
+        details.append(
+            f"- **vehicles**: {v.get('updated', 0)} of {v.get('due', 0)} due looked up, "
+            f"{v.get('with_ceiling', 0)} with a ceiling, {v.get('failed', 0)} failed"
         )
     signals_outcome = outcomes.get("signals")
     if g := stats.get("signals"):

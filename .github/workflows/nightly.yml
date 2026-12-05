@@ -13,7 +13,19 @@ on:
         required: false
         default: ""
       classify_limit:
-        description: "Max awards the classifier tags this run (default 1000)"
+        description: "Max awards the classifier tags this run (default 1000). It takes the largest first."
+        required: false
+        default: ""
+      llm_min_interval:
+        description: "Seconds between LLM calls for this run (default: the LLM_MIN_INTERVAL variable, or 1). A backfill of tens of thousands needs about 0.2 to finish in one run."
+        required: false
+        default: ""
+      classify_workers:
+        description: "Classifier processes run side by side (default 1). A backfill wants about 8."
+        required: false
+        default: ""
+      vehicle_limit:
+        description: "Max contract vehicles whose ceilings are looked up this run (default 500)"
         required: false
         default: ""
 
@@ -27,8 +39,9 @@ concurrency:
 jobs:
   pipeline:
     runs-on: ubuntu-latest
-    # Nightly runs take ~20 min; a manual backfill can take a couple of hours.
-    timeout-minutes: 240
+    # Nightly runs take ~20 min; a manual backfill can take several hours
+    # (GitHub stops a job at 360 minutes whatever is written here).
+    timeout-minutes: 350
     env:
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
       # LLM steps: Claude by default. GEMINI_API_KEY is optional, needed only
@@ -42,7 +55,7 @@ jobs:
       FLOCK_CONTACT: ${{ vars.FLOCK_CONTACT }}
       EXTRACT_MODEL: ${{ vars.EXTRACT_MODEL }}
       RESOLVE_MODEL: ${{ vars.RESOLVE_MODEL }}
-      LLM_MIN_INTERVAL: ${{ vars.LLM_MIN_INTERVAL }}
+      LLM_MIN_INTERVAL: ${{ inputs.llm_min_interval || vars.LLM_MIN_INTERVAL }}
       # Estimated dollars per UTC month; at the budget the LLM passes are
       # skipped (the steps still succeed) and the job summary says so.
       MONTHLY_LLM_BUDGET_USD: ${{ vars.MONTHLY_LLM_BUDGET_USD }}
@@ -88,7 +101,19 @@ jobs:
         continue-on-error: true
         env:
           CLASSIFY_LIMIT: ${{ inputs.classify_limit || '1000' }}
-        run: uv run --no-sync python -m pipeline.extract.classifier --limit "$CLASSIFY_LIMIT"
+          CLASSIFY_WORKERS: ${{ inputs.classify_workers || '1' }}
+        run: >-
+          uv run --no-sync python -m pipeline.extract.classifier
+          --limit "$CLASSIFY_LIMIT" --workers "$CLASSIFY_WORKERS"
+
+      # Ceilings and orders-to-date for the contract vehicles the classifier
+      # kept: two requests each to USAspending's award-detail pages. Non-blocking.
+      - name: Contract vehicles
+        id: vehicles
+        continue-on-error: true
+        env:
+          VEHICLE_LIMIT: ${{ inputs.vehicle_limit || '500' }}
+        run: uv run --no-sync python -m pipeline.sources.usaspending.vehicles --limit "$VEHICLE_LIMIT"
 
       # Non-blocking: it is new and depends on optional SAM.gov access. Only
       # high-confidence merges are applied; the rest wait in pending_merges
