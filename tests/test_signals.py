@@ -1014,7 +1014,8 @@ def _stale_record(db, days: int = 94) -> date:
     # The newest record: an award, or a solicitation posted after the last one.
     return db.execute(
         "SELECT GREATEST("
-        " (SELECT max(signed_at) FROM awards WHERE source_id <> 'award-not-autonomy'),"
+        " (SELECT max(signed_at) FROM awards"
+        " WHERE kind = 'award' AND source_id <> 'award-not-autonomy'),"
         " (SELECT max(posted_at)::date FROM opportunities))"
     ).fetchone()[0]
 
@@ -1028,7 +1029,8 @@ def test_windows_end_on_the_newest_record_not_on_the_refresh_day(db):
     # Counted back from today, 30 and 90 days hold nothing; from the record they do.
     for days in (30, 90):
         (expected, n) = db.execute(
-            "SELECT sum(amount), count(*) FROM awards WHERE source_id <> 'award-not-autonomy'"
+            "SELECT sum(amount), count(*) FROM awards"
+            " WHERE kind = 'award' AND source_id <> 'award-not-autonomy'"
             " AND signed_at > %s::date - %s::int AND signed_at <= %s",
             (latest, days, latest),
         ).fetchone()
@@ -1067,7 +1069,8 @@ def test_as_of_is_today_for_an_empty_record_and_never_in_the_future(db):
     db.commit()
     refresher.refresh(db, as_of=None)
     (newest_past,) = db.execute(
-        "SELECT max(signed_at) FROM awards WHERE source_id <> 'award-not-autonomy'"
+        "SELECT max(signed_at) FROM awards"
+        " WHERE kind = 'award' AND source_id <> 'award-not-autonomy'"
         " AND signed_at <= current_date"
     ).fetchone()
     (as_of,) = db.execute("SELECT as_of FROM signal_meta").fetchone()
@@ -1083,7 +1086,8 @@ def test_one_future_dated_record_does_not_empty_a_stale_record_s_windows(db):
     latest = _stale_record(db)
     db.execute(
         "UPDATE awards SET signed_at = current_date + 30"
-        " WHERE id = (SELECT min(id) FROM awards WHERE source_id <> 'award-not-autonomy')"
+        " WHERE id = (SELECT min(id) FROM awards"
+        " WHERE kind = 'award' AND source_id <> 'award-not-autonomy')"
     )
     db.execute(
         "UPDATE opportunities SET posted_at = current_date + 400"
@@ -1093,7 +1097,8 @@ def test_one_future_dated_record_does_not_empty_a_stale_record_s_windows(db):
     (newest,) = db.execute(
         "SELECT GREATEST("
         " (SELECT max(signed_at) FROM awards"
-        "  WHERE source_id <> 'award-not-autonomy' AND signed_at <= current_date),"
+        "  WHERE kind = 'award' AND source_id <> 'award-not-autonomy'"
+        "  AND signed_at <= current_date),"
         " (SELECT max(posted_at)::date FROM opportunities WHERE posted_at::date <= current_date))"
     ).fetchone()
     assert newest <= latest

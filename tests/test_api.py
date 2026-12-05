@@ -21,7 +21,11 @@ def test_summary_counts_only_autonomy_awards(seeded):
     client, db, counts = seeded
     body = client.get("/api/summary").json()
     # The seed adds one untagged $950M award; it must not be counted.
-    assert db.execute("SELECT count(*) FROM awards").fetchone()[0] == counts["awards"] + 1
+    # Nor are its contract vehicles: a ceiling is not an award.
+    assert (
+        db.execute("SELECT count(*) FROM awards").fetchone()[0]
+        == counts["awards"] + 1 + counts["vehicles"]
+    )
     assert body["awards_total"] == counts["awards"]
     assert body["companies"] == counts["companies"]
     assert body["sample"] is True
@@ -47,7 +51,8 @@ def test_flows_add_up_and_exclude_untagged(seeded):
     body = client.get("/api/flows", params={"window": "1y"}).json()
     w = body["window"]
     (expected, n) = db.execute(
-        "SELECT sum(amount), count(*) FROM awards WHERE source_id <> 'award-not-autonomy'"
+        "SELECT sum(amount), count(*) FROM awards"
+        " WHERE kind = 'award' AND source_id <> 'award-not-autonomy'"
         " AND signed_at BETWEEN %s AND %s",
         (w["start"], w["end"]),
     ).fetchone()
@@ -113,7 +118,8 @@ def test_every_window_ends_on_the_newest_award_however_old(seeded):
     # calendar days hold nothing, which is what left the 90d window empty.
     _age_the_record(db, 94)
     (latest,) = db.execute(
-        "SELECT max(signed_at) FROM awards WHERE source_id <> 'award-not-autonomy'"
+        "SELECT max(signed_at) FROM awards"
+        " WHERE kind = 'award' AND source_id <> 'award-not-autonomy'"
     ).fetchone()
     assert (
         db.execute(
@@ -128,7 +134,8 @@ def test_every_window_ends_on_the_newest_award_however_old(seeded):
         assert w["end"] == w["latest_data_date"] == latest.isoformat()
         assert w["label"].startswith(("30 days to", "90 days to", "1 year to"))
         (expected, n) = db.execute(
-            "SELECT sum(amount), count(*) FROM awards WHERE source_id <> 'award-not-autonomy'"
+            "SELECT sum(amount), count(*) FROM awards"
+            " WHERE kind = 'award' AND source_id <> 'award-not-autonomy'"
             " AND signed_at > %s::date - %s::int AND signed_at <= %s",
             (latest, days, latest),
         ).fetchone()
@@ -311,3 +318,50 @@ def test_flow_sample_is_false_without_seed_rows(seeded):
     client, db, _ = seeded
     db.execute("UPDATE awards SET source = 'usaspending' WHERE source = 'seed'")
     assert client.get("/api/flows", params={"window": "1y"}).json()["sample"] is False
+
+
+def test_vehicles_are_listed_by_ceiling_and_counted_nowhere_else(seeded):
+    client, db, counts = seeded
+    body = client.get("/api/vehicles").json()
+    assert len(body) == counts["vehicles"]
+    ceilings = [v["ceiling"] for v in body]
+    assert ceilings == sorted(ceilings, reverse=True) and ceilings[-1] > 0
+    top = body[0]
+    assert top["org_name"] and top["agency_name"] and top["url"] and top["tags"]
+    assert 0 < top["ordered"] < top["ceiling"] and top["orders"] >= 1
+    assert top["open"] is True and top["ends_at"] > top["day"]
+    assert {v["shared"] for v in body} == {True, False}
+    assert len(client.get("/api/vehicles", params={"limit": 3}).json()) == 3
+    # A category narrows the list to the vehicles tagged with it.
+    slug = top["tags"][0]
+    in_tag = client.get("/api/vehicles", params={"tag": slug}).json()
+    assert in_tag and all(slug in v["tags"] for v in in_tag)
+    assert [v["id"] for v in in_tag] == [v["id"] for v in body if slug in v["tags"]]
+    assert client.get("/api/vehicles", params={"tag": "nonsense"}).status_code == 422
+
+    # No dollar figure anywhere else moves: the flows are the awards alone.
+    flows = client.get("/api/flows", params={"window": "all"}).json()
+    vehicle_ids = {v["id"] for v in body}
+    assert not vehicle_ids & {a["id"] for a in flows["awards"]}
+    assert len(flows["awards"]) == counts["awards"]
+    assert (
+        db.execute(
+            "SELECT count(*) FROM autonomy_awards WHERE id = ANY(%s)", (list(vehicle_ids),)
+        ).fetchone()[0]
+        == 0
+    )
+
+    # A vehicle the classifier did not keep, or with no ceiling known, is not listed.
+    db.execute("UPDATE awards SET ceiling = NULL WHERE id = %s", (top["id"],))
+    db.execute(
+        "DELETE FROM taggings WHERE entity_type = 'award' AND entity_id = %s", (body[1]["id"],)
+    )
+    db.commit()
+    left = client.get("/api/vehicles").json()
+    assert {top["id"], body[1]["id"]}.isdisjoint(v["id"] for v in left)
+    assert len(left) == counts["vehicles"] - 2
+    # ...but its holder's page still shows the one without a ceiling.
+    org = client.get(f"/api/orgs/{top['org_id']}").json()
+    assert [v["id"] for v in org["vehicles"]] == [top["id"]]
+    assert org["vehicles"][0]["ceiling"] is None
+    assert all(a["id"] != top["id"] for a in org["awards"])

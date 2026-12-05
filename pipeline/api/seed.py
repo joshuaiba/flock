@@ -149,6 +149,9 @@ TRAJECTORIES = [
 ]
 
 
+VEHICLES = 8  # sample contract vehicles
+
+
 def _log_uniform(rng: random.Random, lo: float, hi: float) -> Decimal:
     from math import exp, log
 
@@ -235,6 +238,7 @@ def seed(conn: psycopg.Connection, *, today: date | None = None, rng_seed: int =
             opps[slug].append((opp_id, posted))
 
         n_awards = 0
+        companies: list[tuple[OrgRef, str]] = []
         names = rng.sample(NAME_A, 44)
         for i, first in enumerate(names):
             focus = [slugs[i % len(slugs)]]
@@ -247,6 +251,7 @@ def seed(conn: psycopg.Connection, *, today: date | None = None, rng_seed: int =
                 kind="company",
                 uei=_uei(rng),
             )
+            companies.append((org, focus[0]))
             r, path = rng.random(), []
             for weight, steps in TRAJECTORIES:
                 if r < weight:
@@ -312,7 +317,46 @@ def seed(conn: psycopg.Connection, *, today: date | None = None, rng_seed: int =
             ),
             stats,
         )
+
+        # Contract vehicles: a ceiling and what has been ordered under it, never
+        # an amount. Their own generator, so adding them moves no award above.
+        vrng = random.Random(rng_seed + 1)
+        for i, (org, slug) in enumerate(companies[:VEHICLES]):
+            what = vrng.choice(WHAT[slug])
+            ceiling = _log_uniform(vrng, 40e6, 6e9).quantize(Decimal("1e5"))
+            ordered = (ceiling * Decimal(str(round(vrng.uniform(0.004, 0.35), 4)))).quantize(
+                Decimal("0.01")
+            )
+            let = today - timedelta(days=vrng.randint(30, 900))
+            vehicle_id = upsert_award(
+                conn,
+                AwardRecord(
+                    source=SOURCE,
+                    source_id=f"vehicle-{i + 1}",
+                    fetched_at=now,
+                    kind="vehicle",
+                    recipient=org,
+                    agency=agency_for(slug),
+                    signed_at=let,
+                    ends_at=let + timedelta(days=365 * vrng.choice([5, 5, 10])),
+                    description=f"Indefinite-delivery contract for {what}.",
+                    url=f"https://example.org/seed/vehicle/{i + 1}",
+                    awardees=[org],
+                ),
+                stats,
+            )
+            conn.execute(
+                """UPDATE awards SET ceiling = %s, ordered = %s, orders = %s, shared = %s,
+                          detail_fetched_at = now() WHERE id = %s""",
+                (ceiling, ordered, vrng.randint(1, 24), i % 4 == 3, vehicle_id),
+            )
+            tag("award", vehicle_id, [slug])
     conn.commit()
     # The API reads the signal views; compute them over the rows just written.
     signals.refresh(conn)
-    return {"awards": n_awards, "companies": len(names), "opportunities": 44}
+    return {
+        "awards": n_awards,
+        "companies": len(names),
+        "opportunities": 44,
+        "vehicles": VEHICLES,
+    }

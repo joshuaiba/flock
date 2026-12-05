@@ -17,10 +17,13 @@ import psycopg
 import yaml
 from psycopg.rows import dict_row
 
+from pipeline.api.names import display_name
+
 TAXONOMY = Path(__file__).resolve().parent.parent.parent / "config" / "taxonomy.yaml"
 
 # Awards tagged with the taxonomy root, with their non-root tag slugs and a
-# usable date (DoD data can lack signed_at).
+# usable date (DoD data can lack signed_at). Contract vehicles are left out:
+# they obligate nothing themselves (see vehicles() below).
 AWARDS_CTE = """
 WITH aa AS (
     SELECT a.id, a.recipient_id, a.agency_id, a.amount, a.description, a.url,
@@ -32,7 +35,8 @@ WITH aa AS (
                ORDER BY g.slug
            ) AS tags
     FROM awards a
-    WHERE EXISTS (
+    WHERE a.kind = 'award'
+      AND EXISTS (
         SELECT 1 FROM taggings t JOIN tags g ON g.id = t.tag_id
         WHERE t.entity_type = 'award' AND t.entity_id = a.id AND g.slug = %(root)s
     )
@@ -342,7 +346,66 @@ def org(conn: psycopg.Connection, org_id: int) -> dict | None:
         "family": family,
         "opportunities": opportunities,
         "sources": sources,
+        "vehicles": vehicles(conn, limit=12, org_id=org_id),
     }
+
+
+def vehicles(
+    conn: psycopg.Connection, *, limit: int = 20, org_id: int | None = None, tag: str | None = None
+) -> list[dict]:
+    """Contract vehicles (IDIQs, BOAs, BPAs) the classifier kept, largest
+    ceiling first: who holds it, who let it, the most that may be ordered
+    under it, what has been ordered so far, and until when.
+
+    A ceiling is not money paid, which is why vehicles appear nowhere else in
+    the API: every dollar figure is obligations on awards. `shared` marks one
+    of several awards of the same vehicle, whose ceiling is the program's and
+    not that company's alone. With `org_id`, only that organization's (as
+    holder or as the agency that let it), including those without a ceiling.
+    With `tag`, only those in that category."""
+    rows = _rows(
+        conn,
+        """
+        SELECT a.id, a.description, a.ceiling, a.ordered, a.orders, a.shared, a.url,
+               a.source, a.source_id,
+               COALESCE(a.signed_at, a.fetched_at::date) AS day, a.ends_at,
+               (a.ends_at IS NULL OR a.ends_at >= current_date) AS open,
+               o.id AS org_id, o.canonical_name AS org_name,
+               ag.id AS agency_id, ag.canonical_name AS agency_name,
+               ARRAY(
+                   SELECT g.slug FROM taggings t JOIN tags g ON g.id = t.tag_id
+                   WHERE t.entity_type = 'award' AND t.entity_id = a.id AND g.slug <> %(root)s
+                   ORDER BY g.slug
+               ) AS tags
+        FROM awards a
+        LEFT JOIN organizations o ON o.id = a.recipient_id
+        LEFT JOIN organizations ag ON ag.id = a.agency_id
+        WHERE a.kind = 'vehicle'
+          AND EXISTS (
+              SELECT 1 FROM taggings t JOIN tags g ON g.id = t.tag_id
+              WHERE t.entity_type = 'award' AND t.entity_id = a.id AND g.slug = %(root)s
+          )
+          AND (%(org)s::bigint IS NULL OR %(org)s IN (a.recipient_id, a.agency_id))
+          AND (%(org)s::bigint IS NOT NULL OR a.ceiling IS NOT NULL)
+          AND (%(tag)s::text IS NULL OR EXISTS (
+              SELECT 1 FROM taggings t JOIN tags g ON g.id = t.tag_id
+              WHERE t.entity_type = 'award' AND t.entity_id = a.id AND g.slug = %(tag)s
+          ))
+        ORDER BY a.ceiling DESC NULLS LAST, a.ordered DESC NULLS LAST, a.id
+        LIMIT %(n)s
+        """,
+        org=org_id,
+        tag=tag,
+        n=limit,
+    )
+    for r in rows:
+        r["ceiling"] = float(r["ceiling"]) if r["ceiling"] is not None else None
+        r["ordered"] = float(r["ordered"]) if r["ordered"] is not None else None
+        r["org_display_name"] = display_name(r["org_name"], "company") if r["org_name"] else None
+        r["agency_display_name"] = (
+            display_name(r["agency_name"], "agency") if r["agency_name"] else None
+        )
+    return rows
 
 
 def search(conn: psycopg.Connection, q: str, limit: int = 12) -> list[dict]:

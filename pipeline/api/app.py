@@ -49,6 +49,19 @@ def flows(conn: Conn, window: str | None = None) -> dict:
     return flow_queries.flows(conn, window)
 
 
+@app.get("/api/vehicles")
+def vehicles(
+    conn: Conn,
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
+    tag: Annotated[str | None, Query(description="Category slug from /api/tags.")] = None,
+) -> list[dict]:
+    """The largest contract vehicles on record, by ceiling. A ceiling is the
+    most that may be ordered, not money paid: see `ordered` for that."""
+    if tag is not None and tag not in {t["slug"] for t in queries.tags()}:
+        raise HTTPException(422, "unknown tag")
+    return queries.vehicles(conn, limit=limit, tag=tag)
+
+
 @app.get("/api/orgs/{org_id}")
 def org(conn: Conn, org_id: int) -> dict:
     found = queries.org(conn, org_id)

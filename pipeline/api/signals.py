@@ -156,6 +156,20 @@ DEFINITIONS: list[dict] = [
         "tables": AWARD_TABLES,
     },
     {
+        "key": "largest_contracts",
+        "name": "Largest contracts",
+        "text": (
+            "Contract vehicles (indefinite-delivery contracts and ordering agreements) by "
+            "ceiling: the most the government may order under one, whenever it was signed. "
+            "A ceiling is not money paid. Beside it is what the orders placed under the "
+            "vehicle have obligated so far, as USAspending reports it, looked up weekly. "
+            "A vehicle awarded to several companies shows the program's ceiling on each "
+            "and is marked as shared. Vehicles are in no other figure: every dollar total "
+            "counts obligations on awards alone."
+        ),
+        "tables": AWARD_TABLES,
+    },
+    {
         "key": "agencies",
         "name": "Agency appetite",
         "text": (
