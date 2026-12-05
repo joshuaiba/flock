@@ -8,8 +8,9 @@ import { FlightPath, pathReading } from "@/components/FlightPath";
 import { Footer } from "@/components/Footer";
 import { PinButton } from "@/components/PinButton";
 import { GraphLink } from "@/components/Signals";
-import { serverGet, type Org, type OrgAward } from "@/lib/api";
-import { day, money, plural, truncate } from "@/lib/format";
+import { share } from "@/components/forum/LargestContracts";
+import { serverGet, type Org, type OrgAward, type Vehicle } from "@/lib/api";
+import { day, money, moneyRound, plural, truncate } from "@/lib/format";
 import { tagLabel } from "@/lib/tags";
 import "./entity.css";
 
@@ -89,6 +90,96 @@ function AwardRows({ awards, counterpart }: { awards: OrgAward[]; counterpart: s
               <td className="num money align-top!">{money(a.amount)}</td>
             </tr>
           ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/** One sentence over an organization's contract vehicles: how many, and the
+ *  room under them against what has been ordered. */
+function vehiclesReading(vehicles: Vehicle[], company: boolean): string {
+  const withCeiling = vehicles.filter((v) => v.ceiling != null);
+  const n = plural(vehicles.length, "contract vehicle");
+  if (withCeiling.length === 0) return `${n} on record, none with a ceiling. Nothing is paid until an order is placed.`;
+  const top = withCeiling[0];
+  const ordered = vehicles.reduce((s, v) => s + (v.ordered ?? 0), 0);
+  const lead =
+    vehicles.length === 1
+      ? `One contract vehicle, with a ceiling of ${moneyRound(top.ceiling)}`
+      : `${n}, the largest with a ceiling of ${moneyRound(top.ceiling)}`;
+  return `${lead}. ${moneyRound(ordered)} has been ordered under ${vehicles.length === 1 ? "it" : "them"} so far. A ceiling is the most ${company ? "the government may order" : "that may be ordered"}, not money paid.`;
+}
+
+function VehicleRows({ vehicles, company }: { vehicles: Vehicle[]; company: boolean }) {
+  return (
+    <div className="relative overflow-x-auto" tabIndex={0} role="region" aria-label="Contract vehicles: table">
+      <table className="ledger">
+        <thead>
+          <tr>
+            <th scope="col">Signed</th>
+            <th scope="col">Contract</th>
+            <th scope="col" className="hidden md:table-cell">
+              {company ? "Let by" : "Holder"}
+            </th>
+            <th scope="col" className="hidden lg:table-cell">
+              Orders until
+            </th>
+            <th scope="col" className="num hidden sm:table-cell">
+              Ordered so far
+            </th>
+            <th scope="col" className="num">
+              Ceiling
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          {vehicles.map((v) => {
+            const other = company
+              ? { id: v.agency_id, name: v.agency_display_name ?? v.agency_name }
+              : { id: v.org_id, name: v.org_display_name ?? v.org_name };
+            const drawn = share(v.ordered, v.ceiling);
+            return (
+              <tr key={v.id}>
+                <td className="w-px whitespace-nowrap pr-6! align-top! text-muted">{day(v.day)}</td>
+                <td className="align-top! font-medium">
+                  {v.url ? (
+                    <a href={v.url} target="_blank" rel="noreferrer" className="no-underline hover:underline">
+                      {truncate(v.description, 110) || "Contract record"}
+                    </a>
+                  ) : (
+                    truncate(v.description, 110) || "—"
+                  )}
+                  {v.shared && (
+                    <span className="block font-normal text-muted">
+                      Shared ceiling: one of several awardees of this vehicle
+                    </span>
+                  )}
+                  <span className="block font-normal text-muted sm:hidden">
+                    {money(v.ordered ?? 0)} ordered{v.orders != null && <> on {plural(v.orders, "order")}</>}
+                  </span>
+                </td>
+                <td className="hidden w-[22%] align-top! text-muted md:table-cell">
+                  {other.id ? (
+                    <Link href={`/entity/${other.id}`} className="no-underline hover:underline">
+                      {other.name}
+                    </Link>
+                  ) : (
+                    "—"
+                  )}
+                </td>
+                <td className="hidden whitespace-nowrap align-top! text-muted lg:table-cell">
+                  {v.ends_at ? (v.open ? day(v.ends_at) : `Closed ${day(v.ends_at)}`) : "—"}
+                </td>
+                <td className="num hidden whitespace-nowrap align-top! sm:table-cell">
+                  <span className="money">{money(v.ordered ?? 0)}</span>
+                  {v.orders != null && <span className="text-muted"> on {plural(v.orders, "order")}</span>}
+                  {drawn && <span className="block text-[0.8125rem] text-muted">{drawn} of the ceiling</span>}
+                </td>
+                <td className="num money align-top!">{v.ceiling != null ? money(v.ceiling) : "None set"}</td>
+              </tr>
+            );
+          })}
         </tbody>
       </table>
     </div>
@@ -180,6 +271,15 @@ async function Sheet({ params }: { params: Promise<{ id: string }> }) {
         </Section>
       )}
 
+      {/* The headline contracts: agreements to order under, and how far each
+          has been drawn. Above the awards, because a ceiling is the first
+          thing anyone has heard about a large company. */}
+      {org.vehicles.length > 0 && (
+        <Section title="Contract vehicles" lede={vehiclesReading(org.vehicles, company)} className="mt-16">
+          <VehicleRows vehicles={org.vehicles} company={company} />
+        </Section>
+      )}
+
       {/* Two columns on a wide screen: the awards, and beside them who is on
           the other side of the money and where the records came from. */}
       <div className="mt-16 grid grid-cols-1 gap-x-14 gap-y-14 lg:grid-cols-12">
@@ -191,7 +291,9 @@ async function Sheet({ params }: { params: Promise<{ id: string }> }) {
               <AwardRows awards={first} counterpart={company ? "Office" : "Recipient"} />
               {rest.length > 0 && (
                 <details className="mt-3">
-                  <summary className="ui-link w-fit cursor-pointer py-1">Show {plural(rest.length, "older award")}</summary>
+                  <summary className="ui-link w-fit cursor-pointer py-1">
+                    Show {plural(rest.length, "older award")}
+                  </summary>
                   <AwardRows awards={rest} counterpart={company ? "Office" : "Recipient"} />
                 </details>
               )}
@@ -232,7 +334,10 @@ async function Sheet({ params }: { params: Promise<{ id: string }> }) {
                   </li>
                 ))}
                 {org.family.map((r) => (
-                  <li key={`f${r.id}`} className="flex items-baseline justify-between gap-x-4 border-b border-line py-3">
+                  <li
+                    key={`f${r.id}`}
+                    className="flex items-baseline justify-between gap-x-4 border-b border-line py-3"
+                  >
                     <span className="name min-w-0 truncate">
                       <Link href={`/entity/${r.id}`}>{r.name}</Link>
                     </span>
@@ -271,7 +376,12 @@ async function Sheet({ params }: { params: Promise<{ id: string }> }) {
               <ul className="border-t border-line2">
                 {org.sources.map((s) => (
                   <li key={s.url} className="flex items-baseline justify-between gap-4 border-b border-line py-2.5">
-                    <a href={s.url} target="_blank" rel="noreferrer" className="truncate font-medium no-underline hover:underline">
+                    <a
+                      href={s.url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="truncate font-medium no-underline hover:underline"
+                    >
                       {s.label}
                     </a>
                     <span className="shrink-0 text-muted">Fetched {day(s.day, true)}</span>

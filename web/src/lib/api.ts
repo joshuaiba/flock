@@ -49,6 +49,33 @@ export type OrgAward = {
   other_id: number | null;
   other_name: string | null;
 };
+/** A contract vehicle (an IDIQ, BOA or BPA): an agreement to order under,
+ *  up to a ceiling. Nothing is obligated on the vehicle itself, so it has no
+ *  amount: `ordered` is what its orders have obligated so far. */
+export type Vehicle = {
+  id: number;
+  description: string | null;
+  /** the most that may be ordered; null when none is on record */
+  ceiling: number | null;
+  ordered: number | null;
+  orders: number | null;
+  /** one of several awards of the same vehicle: the ceiling is the program's */
+  shared: boolean | null;
+  url: string | null;
+  source: string;
+  source_id: string;
+  day: string;
+  ends_at: string | null;
+  open: boolean;
+  org_id: number | null;
+  org_name: string | null;
+  org_display_name: string | null;
+  agency_id: number | null;
+  agency_name: string | null;
+  agency_display_name: string | null;
+  tags: string[];
+};
+
 export type Org = {
   id: number;
   name: string;
@@ -64,6 +91,7 @@ export type Org = {
   days_since_last: number | null;
   path: Stage[] | null;
   awards: OrgAward[];
+  vehicles: Vehicle[];
   related: { id: number; name: string; kind: OrgKind; total: number; awards: number }[];
   family: { id: number; name: string; kind: OrgKind; relation: "parent" | "child" }[];
   opportunities: {
