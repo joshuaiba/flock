@@ -23,10 +23,16 @@ def snapshot_today(today: date, lookback_days: int) -> tuple:
     if path.exists():
         log.info("reusing existing snapshot %s", path)
         return path, False
-    with PoliteClient(min_interval=1.0) as client:
+    # A backfill is hundreds of requests and keeps nothing until the last one
+    # answers, so it waits out a bad few minutes (up to ~10) instead of failing.
+    with PoliteClient(min_interval=1.0, max_retries=9) as client:
         lines = list(
             fetch.fetch(
-                client, config.keywords(fetch.SOURCE), today=today, lookback_days=lookback_days
+                client,
+                config.keywords(fetch.SOURCE),
+                recipients=config.recipients(fetch.SOURCE),
+                today=today,
+                lookback_days=lookback_days,
             )
         )
     return raw.write_snapshot(fetch.SOURCE, today, lines), True
@@ -42,7 +48,12 @@ def main(argv: list[str] | None = None) -> None:
     today = date.today()
     path, fetched = snapshot_today(today, args.lookback_days)
     awards = list(normalize.normalize(raw.read_snapshot(path)))
-    out = {"snapshot": str(path), "fetched": fetched, "records": len(awards)}
+    out = {
+        "snapshot": str(path),
+        "fetched": fetched,
+        "records": len(awards),
+        "vehicles": sum(a.kind == "vehicle" for a in awards),
+    }
     if not args.no_load:
         with connect() as conn:
             out.update(load_awards(conn, awards))

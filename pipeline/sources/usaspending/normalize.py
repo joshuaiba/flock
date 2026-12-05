@@ -37,19 +37,27 @@ def _recipient(rec: dict) -> OrgRef | None:
 
 def normalize_line(line: dict) -> AwardRecord:
     rec = line["record"]
+    kind = line.get("kind", "award")
     toptier = _agency(rec.get("Awarding Agency"), rec.get("Awarding Agency Code"))
     subtier = _agency(rec.get("Awarding Sub Agency"), rec.get("Awarding Sub Agency Code"), toptier)
     amount = rec.get("Award Amount")
-    signed = rec.get("Base Obligation Date")
+    signed = rec.get("Base Obligation Date") or rec.get("Start Date")
+    ends = rec.get("Last Date to Order")
     gid = rec["generated_internal_id"]
     return AwardRecord(
         source=SOURCE,
         source_id=gid,
         fetched_at=datetime.fromisoformat(line["fetched_at"]),
+        kind=kind,
         recipient=_recipient(rec),
         agency=subtier or toptier,
-        amount=Decimal(str(amount)) if amount is not None else None,
+        # A vehicle obligates nothing itself: USAspending reports 0, which would
+        # read as "a $0 award". Its dollars are on its orders.
+        amount=None
+        if kind == "vehicle"
+        else (Decimal(str(amount)) if amount is not None else None),
         signed_at=date.fromisoformat(signed) if signed else None,
+        ends_at=date.fromisoformat(ends) if kind == "vehicle" and ends else None,
         description=rec.get("Description"),
         url=AWARD_URL.format(gid),
     )

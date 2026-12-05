@@ -1,0 +1,135 @@
+{
+ "spending_level": "awards",
+ "limit": 100,
+ "results": [
+  {
+   "internal_id": 360127623,
+   "Award ID": "W58RGZ26G0049",
+   "generated_internal_id": "CONT_IDV_W58RGZ26G0049_9700",
+   "Recipient Name": "ANDURIL INDUSTRIES, INC.",
+   "Recipient UEI": "KC3CH2MSK7Q3",
+   "recipient_id": "1869c03a-77bb-b66c-469b-988719bbec4c-C",
+   "Awarding Agency": "Department of Defense",
+   "Awarding Agency Code": "097",
+   "Awarding Sub Agency": "Department of the Army",
+   "Awarding Sub Agency Code": "2100",
+   "Award Amount": 0.0,
+   "Description": "IN SUPPORT OF EXECUTIVE ORDER 14307-UNLEASHING AMERICAN DRONE DOMINANCE, THE ARMY CONTRACTING COMMAND-REDSTONE ARSENAL ESTABLISHES THIS BASIC ORDERING AGREEMENTS TO PROCURE DRONES AND DRONE COMPONENTS.",
+   "Base Obligation Date": "2026-04-09",
+   "Start Date": "2026-04-09",
+   "End Date": null,
+   "Last Date to Order": "2031-04-08",
+   "Last Modified Date": "2026-04-09 14:50:11",
+   "Contract Award Type": "BOA",
+   "NAICS": {
+    "code": "336411",
+    "description": "AIRCRAFT MANUFACTURING"
+   },
+   "PSC": {
+    "code": "1550",
+    "description": "UNMANNED AIRCRAFT"
+   },
+   "awarding_agency_id": 1173,
+   "agency_slug": "department-of-defense"
+  },
+  {
+   "internal_id": 360034273,
+   "Award ID": "FA881926DB011",
+   "generated_internal_id": "CONT_IDV_FA881926DB011_9700",
+   "Recipient Name": "ANDURIL INDUSTRIES, INC.",
+   "Recipient UEI": "KC3CH2MSK7Q3",
+   "recipient_id": "1869c03a-77bb-b66c-469b-988719bbec4c-C",
+   "Awarding Agency": "Department of Defense",
+   "Awarding Agency Code": "097",
+   "Awarding Sub Agency": "Department of the Air Force",
+   "Awarding Sub Agency Code": "5700",
+   "Award Amount": 0.0,
+   "Description": "THIS  IS A MULTIPLE-AWARD INDEFINITE DELIVERY/INDEFINITE QUANTITY (IDIQ) TO DEFINE, DESIGN, AND BUILD TECHNOLOGIES AND SPACE-BASED SYSTEMS FOR THE SPACE DOMAIN AWARENESS MISSION AREA.",
+   "Base Obligation Date": "2026-04-06",
+   "Start Date": "2026-04-08",
+   "End Date": null,
+   "Last Date to Order": "2036-04-08",
+   "Last Modified Date": "2026-04-20 13:26:58",
+   "Contract Award Type": "INDEFINITE DELIVERY / INDEFINITE QUANTITY",
+   "NAICS": {
+    "code": "336414",
+    "description": "GUIDED MISSILE AND SPACE VEHICLE MANUFACTURING"
+   },
+   "PSC": {
+    "code": "1555",
+    "description": "SPACE VEHICLES"
+   },
+   "awarding_agency_id": 1173,
+   "agency_slug": "department-of-defense"
+  },
+  {
+   "internal_id": 359675616,
+   "Award ID": "W58RGZ26G0057",
+   "generated_internal_id": "CONT_IDV_W58RGZ26G0057_9700",
+   "Recipient Name": "ANDURIL INDUSTRIES, INC.",
+   "Recipient UEI": "KC3CH2MSK7Q3",
+   "recipient_id": "1869c03a-77bb-b66c-469b-988719bbec4c-C",
+   "Awarding Agency": "Department of Defense",
+   "Awarding Agency Code": "097",
+   "Awarding Sub Agency": "Department of the Army",
+   "Awarding Sub Agency Code": "2100",
+   "Award Amount": 0.0,
+   "Description": "IN SUPPORT OF EXECUTIVE ORDER 14307-UNLEASHING AMERICAN DRONE DOMINANCE, THE ARMY CONTRACTING COMMAND-REDSTONE ARSENAL ESTABLISHES THIS BASIC ORDERING AGREEMENTS TO PROCURE DRONES AND DRONE COMPONENTS.",
+   "Base Obligation Date": "2026-03-25",
+   "Start Date": "2026-03-25",
+   "End Date": null,
+   "Last Date to Order": "2031-03-24",
+   "Last Modified Date": "2026-07-15 18:12:08",
+   "Contract Award Type": "BOA",
+   "NAICS": {
+    "code": "336411",
+    "description": "AIRCRAFT MANUFACTURING"
+   },
+   "PSC": {
+    "code": "1550",
+    "description": "UNMANNED AIRCRAFT"
+   },
+   "awarding_agency_id": 1173,
+   "agency_slug": "department-of-defense"
+  },
+  {
+   "internal_id": 359171250,
+   "Award ID": "W9128Z26DA001",
+   "generated_internal_id": "CONT_IDV_W9128Z26DA001_9700",
+   "Recipient Name": "ANDURIL INDUSTRIES, INC.",
+   "Recipient UEI": "KC3CH2MSK7Q3",
+   "recipient_id": "1869c03a-77bb-b66c-469b-988719bbec4c-C",
+   "Awarding Agency": "Department of Defense",
+   "Awarding Agency Code": "097",
+   "Awarding Sub Agency": "Department of the Army",
+   "Awarding Sub Agency Code": "2100",
+   "Award Amount": 0.0,
+   "Description": "ANDURIL ENTERPRISE CONTRACT - DECENTRALIZED GOVERNMENT-WIDE SINGLE-AWARD INDEFINITE DELIVERY, INDEFINITE QUANTITY (IDIQ) PROVIDING THE FULL-SUITE OF ANDURIL TECHNOLOGY SOLUTIONS, INCLUDING HARDWARE, SOFTWARE, INTEGRATION, AND SUPPORT SERVICES.",
+   "Base Obligation Date": "2026-03-13",
+   "Start Date": "2026-03-13",
+   "End Date": null,
+   "Last Date to Order": "2036-03-12",
+   "Last Modified Date": "2026-08-28 13:05:30",
+   "Contract Award Type": "INDEFINITE DELIVERY / DEFINITE QUANTITY",
+   "NAICS": {
+    "code": "541512",
+    "description": "COMPUTER SYSTEMS DESIGN SERVICES"
+   },
+   "PSC": {
+    "code": "7F20",
+    "description": "IT AND TELECOM - IT MANAGEMENT TOOLS/PRODUCTS (HARDWARE AND PERPETUAL LICENSE SOFTWARE)"
+   },
+   "awarding_agency_id": 1173,
+   "agency_slug": "department-of-defense"
+  }
+ ],
+ "page_metadata": {
+  "page": 1,
+  "hasNext": false,
+  "last_record_unique_id": null,
+  "last_record_sort_value": "None"
+ },
+ "messages": [
+  "For searches, time period start and end dates are currently limited to an earliest date of 2007-10-01.  For data going back to 2000-10-01, use either the Custom Award Download feature on the website or one of our download or bulk_download API endpoints as listed on https://api.usaspending.gov/docs/endpoints. "
+ ]
+}

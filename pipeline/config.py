@@ -21,3 +21,8 @@ def load_yaml(name: str) -> dict:
 
 def keywords(source: str) -> list[str]:
     return list(load_yaml("keywords.yaml")[source])
+
+
+def recipients(source: str) -> list[str]:
+    """Company names a source fetches by recipient, whatever the award's text says."""
+    return list(load_yaml("keywords.yaml").get(f"{source}_recipients") or [])

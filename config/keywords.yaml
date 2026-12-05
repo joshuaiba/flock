@@ -31,3 +31,79 @@ usaspending:
   - loitering munition
   - remotely piloted
   - collaborative combat aircraft
+
+# Companies whose business is uncrewed and autonomous systems. Their DoD awards
+# and contract vehicles are fetched whatever the description says, because the
+# largest ones never use a keyword above: Anduril's biggest orders read
+# "ROADRUNNER, ANVIL AND QUASAR PACKAGES" and "CUXS HARDWARE", and only 38 of
+# its 274 contracts since FY2020 match a keyword. The classifier sees the
+# recipient's name and still decides what is kept, so a stray match here costs
+# one classification, not a wrong row.
+#
+# USAspending's `recipient_search_text` matches on the recipient's name,
+# loosely, and follows its parent and child companies (SHIELD AI also returns
+# Martin UAV and Heron Systems). Each term was checked against the live API on
+# 2026-12-05 for what it returns; keep them specific. Terms that proved too
+# loose and are left out: KRATOS (814 contracts, mostly training and turbines;
+# KRATOS UNMANNED is the drone unit), XTEND, CX2, MERLIN, SNC, REGENT.
+# Diversified primes (Northrop, Textron, QinetiQ, CACI) are left to the
+# keywords: their drone work says "unmanned" or "UAS".
+usaspending_recipients:
+  - ANDURIL
+  - AREA-I
+  - SHIELD AI
+  - SKYDIO
+  - AEROVIRONMENT
+  - GENERAL ATOMICS AERONAUTICAL
+  - KRATOS UNMANNED
+  - INSITU
+  - GRIFFON AEROSPACE
+  - AEVEX AEROSPACE
+  - DZYNE
+  - BLUEHALO
+  - TELEDYNE FLIR UNMANNED
+  - FLIR UNMANNED
+  - HII UNMANNED
+  - L3HARRIS UNMANNED
+  - SARONIC
+  - SAILDRONE
+  - SEA MACHINES
+  - HAVOCAI
+  - OCEAN AERO
+  - LIQUID ROBOTICS
+  - MARITIME TACTICAL SYSTEMS
+  - SPATIAL INTEGRATED SYSTEMS
+  - GREENSEA
+  - HYDRONALIX
+  - EPIRUS
+  - DEDRONE
+  - FORTEM TECHNOLOGIES
+  - SKYSAFE
+  - ECHODYNE
+  - HIDDEN LEVEL
+  - WHITEFOX
+  - MYDEFENCE
+  - ZONE 5 TECHNOLOGIES
+  - TEAL DRONES
+  - NEROS
+  - PERFORMANCE DRONE WORKS
+  - FIRESTORM LABS
+  - MACH INDUSTRIES
+  - DARKHIVE
+  - ASCENT AEROSYSTEMS
+  - VANTAGE ROBOTICS
+  - HOVERFLY
+  - FREEFLY
+  - MODALAI
+  - AUTERION
+  - EDGESOURCE
+  - APPLIED INTUITION
+  - OVERLAND AI
+  - ROBOTIC RESEARCH
+  - GHOST ROBOTICS
+  - SCOUT AI
+  - NEAR EARTH AUTONOMY
+  - MERLIN LABS
+  - RELIABLE ROBOTICS
+  - XWING
+  - PYKA
