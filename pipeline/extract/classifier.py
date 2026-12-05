@@ -13,6 +13,8 @@ from __future__ import annotations
 import argparse
 import hashlib
 import logging
+import multiprocessing
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import Literal
@@ -84,6 +86,14 @@ by what is actually being bought. Abbreviations and program names can collide
 with autonomy terms, and many descriptions are terse, all-caps catalog
 entries.
 
+A contract's text may open with a "Recipient:" line naming the company paid. Use
+what you know of that company to read a terse description: an order that says
+only "ROADRUNNER, ANVIL AND QUASAR PACKAGES" or "CUXS HARDWARE" is autonomy when
+the recipient builds uncrewed systems and those are its products. The name alone
+is not enough: a drone maker's facilities lease, or a diversified company's
+unrelated work, is still false. A "Contract vehicle" line marks an IDIQ, BOA or
+BPA: judge it by what may be ordered under it.
+
 Tags (choose all that apply, only when is_autonomy is true):
 {tag_lines}"""
 
@@ -133,22 +143,36 @@ def text_hash(text: str) -> str:
 
 
 # Text per entity type; must match what classify() sees so text_hash is stable.
+# An award's text opens with its recipient's name (and says when it is a
+# vehicle), so a terse order can be read by who it went to. A text that changes
+# (a new description, a renamed or merged recipient) is classified again.
+#
+# The largest come first: vehicles, then awards by obligated dollars. A pass
+# that stops at its limit, as a backfill's does, has then judged what matters
+# most, and the long tail of small orders waits for later runs.
 CANDIDATES_SQL = """
 WITH texts AS (
-    SELECT 'award' AS entity_type, id AS entity_id,
-           COALESCE(raw_text, description) AS text
-    FROM awards
+    SELECT 'award' AS entity_type, a.id AS entity_id,
+           concat_ws(E'\n',
+               'Recipient: ' || o.canonical_name,
+               CASE WHEN a.kind = 'vehicle' THEN 'Contract vehicle' END,
+               NULLIF(trim(COALESCE(a.raw_text, a.description)), '')) AS text,
+           NULLIF(trim(COALESCE(a.raw_text, a.description)), '') AS body,
+           (a.kind = 'vehicle') AS vehicle, a.amount
+    FROM awards a LEFT JOIN organizations o ON o.id = a.recipient_id
     UNION ALL
-    SELECT 'opportunity', id, concat_ws(E'\\n\\n', title, description)
+    SELECT 'opportunity', id, concat_ws(E'\n\n', title, description),
+           NULLIF(trim(concat_ws(E'\n\n', title, description)), ''), false, NULL
     FROM opportunities
 )
 SELECT t.entity_type, t.entity_id, t.text
 FROM texts t
 LEFT JOIN classifications c
   ON c.source = %(source)s AND c.source_id = t.entity_type || ':' || t.entity_id
-WHERE t.text IS NOT NULL AND length(trim(t.text)) > 0
+WHERE t.body IS NOT NULL
   AND (c.id IS NULL OR c.text_hash <> md5(t.text))
-ORDER BY t.entity_type, t.entity_id
+  AND mod(t.entity_id, %(shards)s) = %(shard)s
+ORDER BY t.vehicle DESC, t.amount DESC NULLS LAST, t.entity_type, t.entity_id
 LIMIT %(limit)s
 """
 
@@ -214,8 +238,18 @@ def write_verdict(
         st.record("taggings", inserted)
 
 
-def run(conn: psycopg.Connection, *, limit: int, provider=None, batch: int = 25) -> dict:
+def run(
+    conn: psycopg.Connection,
+    *,
+    limit: int,
+    provider=None,
+    batch: int = 25,
+    shard: tuple[int, int] = (0, 1),
+) -> dict:
     """Classify up to `limit` candidates. Returns JSON-serializable stats.
+
+    `shard` (i, n) takes only the candidates whose id is i modulo n, so n
+    passes can run side by side without meeting (see run_parallel).
 
     `over_budget` is set (and nothing is classified) when the month's LLM
     budget is spent; `stopped` when the model ran out of quota or credit
@@ -229,7 +263,9 @@ def run(conn: psycopg.Connection, *, limit: int, provider=None, batch: int = 25)
     st = LoadStats()
     with conn.transaction():
         tag_ids = sync_tags(conn, tax)
-    rows = conn.execute(CANDIDATES_SQL, {"source": SOURCE, "limit": limit}).fetchall()
+    rows = conn.execute(
+        CANDIDATES_SQL, {"source": SOURCE, "limit": limit, "shard": shard[0], "shards": shard[1]}
+    ).fetchall()
     provider = provider or (llm.get_provider() if rows else None)
     out = {"candidates": len(rows), "positive": 0, "failed": 0}
     conn.commit()  # end the read transaction so each batch below really commits
@@ -261,14 +297,46 @@ def run(conn: psycopg.Connection, *, limit: int, provider=None, batch: int = 25)
     return {**out, **st}
 
 
-def main(argv: list[str] | None = None) -> None:
-    p = argparse.ArgumentParser()
-    p.add_argument("--limit", type=int, default=1000, help="max entities to classify this run")
-    args = p.parse_args(argv)
+def merge(parts: list[dict]) -> dict:
+    """One pass's stats from its shards': counts add up; a reason for stopping
+    is kept if any shard gave one."""
+    out: dict = {}
+    for part in parts:
+        for key, value in part.items():
+            if isinstance(value, bool) or not isinstance(value, int | float):
+                out.setdefault(key, value)
+            else:
+                out[key] = out.get(key, 0) + value
+    return out
+
+
+def _run_shard(limit: int, shard: tuple[int, int]) -> dict:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     tracing.configure_tracing()  # no-op unless LOGFIRE_TOKEN is set
     with connect() as conn:
-        stats.emit("classifier", run(conn, limit=args.limit))
+        return run(conn, limit=limit, shard=shard)
+
+
+def run_parallel(limit: int, workers: int) -> dict:
+    """The pass split over `workers` processes, each with its own connection,
+    model client and share of the limit. The model call is the slow part and
+    one process makes one call at a time, so a backfill of tens of thousands
+    takes `workers` times less. Each process paces its own calls: the request
+    rate is `workers` / LLM_MIN_INTERVAL at most."""
+    if workers <= 1:
+        return _run_shard(limit, (0, 1))
+    each = -(-limit // workers)
+    with ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn")) as pool:
+        parts = list(pool.map(_run_shard, [each] * workers, [(i, workers) for i in range(workers)]))
+    return {**merge(parts), "workers": workers}
+
+
+def main(argv: list[str] | None = None) -> None:
+    p = argparse.ArgumentParser()
+    p.add_argument("--limit", type=int, default=1000, help="max entities to classify this run")
+    p.add_argument("--workers", type=int, default=1, help="processes to split the pass over")
+    args = p.parse_args(argv)
+    stats.emit("classifier", run_parallel(args.limit, max(1, args.workers)))
 
 
 if __name__ == "__main__":

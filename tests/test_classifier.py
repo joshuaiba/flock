@@ -384,7 +384,121 @@ def test_main_configures_tracing(monkeypatch):
     monkeypatch.setattr(tracing, "configure_tracing", lambda: calls.append("tracing") or False)
     monkeypatch.setattr(classifier, "connect", lambda: contextlib.nullcontext(object()))
     monkeypatch.setattr(
-        classifier, "run", lambda conn, limit: calls.append("run") or {"candidates": 0}
+        classifier, "run", lambda conn, limit, shard: calls.append("run") or {"candidates": 0}
     )
     classifier.main(["--limit", "1"])
     assert calls == ["tracing", "run"]
+
+
+@pytest.mark.db
+def test_an_award_is_read_with_its_recipient_and_the_largest_go_first(db):
+    (org,) = db.execute(
+        "INSERT INTO organizations (canonical_name, kind, source, source_id)"
+        " VALUES ('ANDURIL INDUSTRIES, INC.', 'company', 't', 'o') RETURNING id"
+    ).fetchone()
+    db.execute(
+        """INSERT INTO awards (description, amount, kind, recipient_id, source, source_id) VALUES
+           ('CUXS HARDWARE', 5000000, 'award', %(o)s, 't', 'small'),
+           ('ROADRUNNER, ANVIL AND QUASAR PACKAGES', 250000000, 'award', %(o)s, 't', 'big'),
+           ('ANDURIL ENTERPRISE CONTRACT', NULL, 'vehicle', %(o)s, 't', 'vehicle'),
+           ('SPARE PARTS', 900000000, 'award', NULL, 't', 'nobody'),
+           ('   ', 1, 'award', %(o)s, 't', 'blank')""",
+        {"o": org},
+    )
+    seen = []
+
+    def respond(prompt, info):
+        seen.append(text_of(prompt))
+        return {"is_autonomy": True, "tags": ["uas"], "confidence": 0.9, "rationale": "r"}
+
+    p = FakeProvider(respond)
+    out = classifier.run(db, limit=10, provider=p)
+    # The blank one has nothing to judge; a recipient's name alone is not a text.
+    assert out["candidates"] == 4
+    assert seen == [
+        "Recipient: ANDURIL INDUSTRIES, INC.\nContract vehicle\nANDURIL ENTERPRISE CONTRACT",
+        "SPARE PARTS",
+        "Recipient: ANDURIL INDUSTRIES, INC.\nROADRUNNER, ANVIL AND QUASAR PACKAGES",
+        "Recipient: ANDURIL INDUSTRIES, INC.\nCUXS HARDWARE",
+    ]
+    # A limit takes from the top, so a backfill cut short has judged the largest.
+    db.execute("DELETE FROM classifications")
+    seen.clear()
+    classifier.run(db, limit=2, provider=p)
+    assert [t.rsplit("\n", 1)[-1] for t in seen] == ["ANDURIL ENTERPRISE CONTRACT", "SPARE PARTS"]
+    # A renamed recipient changes what the model read, so those are judged again.
+    db.execute("DELETE FROM classifications")
+    classifier.run(db, limit=10, provider=p)
+    db.execute(
+        "UPDATE organizations SET canonical_name = 'Anduril Industries' WHERE id = %s", (org,)
+    )
+    assert classifier.run(db, limit=10, provider=p)["candidates"] == 3
+
+
+@pytest.mark.db
+def test_shards_split_the_candidates_between_them(db):
+    db.execute(
+        "INSERT INTO awards (description, amount, source, source_id)"
+        " SELECT 'DRONE ' || n, n, 't', n::text FROM generate_series(1, 20) n"
+    )
+    seen = []
+
+    def respond(prompt, info):
+        seen.append(text_of(prompt))
+        return {"is_autonomy": False, "tags": [], "confidence": 0.9, "rationale": "r"}
+
+    p = FakeProvider(respond)
+    parts = [classifier.run(db, limit=100, provider=p, shard=(i, 3)) for i in range(3)]
+    assert all(part["candidates"] > 0 for part in parts)
+    assert len(seen) == len(set(seen)) == 20  # each exactly once
+    assert classifier.merge(parts)["candidates"] == 20
+    assert classifier.run(db, limit=100, provider=p)["candidates"] == 0
+
+
+def test_merge_adds_counts_and_keeps_a_reason_for_stopping():
+    assert classifier.merge(
+        [
+            {"candidates": 5, "positive": 2, "failed": 0, "taggings.inserted": 4},
+            {"candidates": 3, "positive": 1, "failed": 1, "stopped": "model out of credit"},
+            {"candidates": 0, "positive": 0, "failed": 0, "over_budget": "spent"},
+        ]
+    ) == {
+        "candidates": 8,
+        "positive": 3,
+        "failed": 1,
+        "taggings.inserted": 4,
+        "stopped": "model out of credit",
+        "over_budget": "spent",
+    }
+
+
+def test_workers_split_the_limit_over_processes(monkeypatch, capsys):
+    asked = []
+
+    class Pool:
+        def __init__(self, workers, mp_context=None):
+            asked.append(("pool", workers, mp_context.get_start_method()))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def map(self, fn, *cols):
+            return [fn(*args) for args in zip(*cols, strict=True)]
+
+    monkeypatch.setattr(classifier, "ProcessPoolExecutor", Pool)
+    monkeypatch.setattr(
+        classifier,
+        "_run_shard",
+        lambda limit, shard: asked.append((limit, shard)) or {"candidates": limit, "failed": 0},
+    )
+    classifier.main(["--limit", "10", "--workers", "4"])
+    assert asked == [("pool", 4, "spawn"), (3, (0, 4)), (3, (1, 4)), (3, (2, 4)), (3, (3, 4))]
+    assert json.loads(capsys.readouterr().out) == {
+        "step": "classifier",
+        "candidates": 12,
+        "failed": 0,
+        "workers": 4,
+    }
