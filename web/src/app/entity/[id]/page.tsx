@@ -1,20 +1,30 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { Suspense } from "react";
+import { notFound } from "next/navigation";
 import { Art } from "@/components/Art";
-import { Empty } from "@/components/Empty";
-import { EntitySignals, EntitySignalsSkeleton } from "@/components/EntitySignals";
+import { EntitySignals } from "@/components/EntitySignals";
 import { FlightPath, pathReading } from "@/components/FlightPath";
 import { Footer } from "@/components/Footer";
 import { PinButton } from "@/components/PinButton";
 import { GraphLink } from "@/components/Signals";
 import { share } from "@/components/forum/LargestContracts";
-import { serverGet, type Org, type OrgAward, type Vehicle } from "@/lib/api";
+import type { Org, OrgAward, Vehicle } from "@/lib/api";
 import { day, money, moneyRound, plural, truncate } from "@/lib/format";
+import { keepFor, serverFind } from "@/lib/server";
 import { tagLabel } from "@/lib/tags";
 import "./entity.css";
 
-export const metadata: Metadata = { title: "Organization" };
+type Params = Promise<{ id: string }>;
+
+export async function generateMetadata({ params }: { params: Params }): Promise<Metadata> {
+  return { title: "Organization", alternates: { canonical: `/entity/${(await params).id}` } };
+}
+
+// Drawn once, on the first visit after a deploy, then served from the CDN until
+// the next nightly load (see src/lib/rewrites.ts and src/lib/server.ts).
+export const dynamic = "force-static";
+export const revalidate = 86400;
+export const generateStaticParams = () => [];
 
 const STAGE: Record<string, string> = { phase_1: "Phase I", phase_2: "Phase II", production: "Production" };
 
@@ -80,7 +90,7 @@ function AwardRows({ awards, counterpart }: { awards: OrgAward[]; counterpart: s
               </td>
               <td className="hidden w-[28%] align-top! text-muted sm:table-cell">
                 {a.other_id ? (
-                  <Link href={`/entity/${a.other_id}`} className="no-underline hover:underline">
+                  <Link prefetch={false} href={`/entity/${a.other_id}`} className="no-underline hover:underline">
                     {a.other_name}
                   </Link>
                 ) : (
@@ -161,7 +171,7 @@ function VehicleRows({ vehicles, company }: { vehicles: Vehicle[]; company: bool
                 </td>
                 <td className="hidden w-[22%] align-top! text-muted md:table-cell">
                   {other.id ? (
-                    <Link href={`/entity/${other.id}`} className="no-underline hover:underline">
+                    <Link prefetch={false} href={`/entity/${other.id}`} className="no-underline hover:underline">
                       {other.name}
                     </Link>
                   ) : (
@@ -186,16 +196,16 @@ function VehicleRows({ vehicles, company }: { vehicles: Vehicle[]; company: bool
   );
 }
 
-async function Sheet({ params }: { params: Promise<{ id: string }> }) {
+async function Sheet({ params }: { params: Params }) {
   const { id } = await params;
-  const org = /^\d+$/.test(id) ? await serverGet<Org>(`orgs/${id}`) : null;
-  if (!org)
-    return (
-      <Empty title="No organization by that number">
-        It may have been merged into another record, or the data service is not answering.{" "}
-        <Link href="/graph">Back to the graph</Link>
-      </Empty>
-    );
+  // At most nine digits: the API's ids are 32-bit, and a longer number is an error to it.
+  if (!/^\d{1,9}$/.test(id)) notFound();
+  const org = await serverFind<Org>(`orgs/${id}`);
+  if (!org) {
+    // An organization can be added or merged at any time: ask again before the night is out.
+    await keepFor(3600);
+    notFound();
+  }
 
   const company = org.kind === "company";
   const first = org.awards.slice(0, 25);
@@ -241,7 +251,7 @@ async function Sheet({ params }: { params: Promise<{ id: string }> }) {
           </p>
           <div className="flex flex-wrap items-center gap-2">
             <PinButton entity={{ id: org.id, name: org.name, tag: org.tag, kind: org.kind }} small />
-            <Link href={`/graph?focus=${encodeURIComponent(`org:${org.id}`)}`} className="btn btn-sm">
+            <Link prefetch={false} href={`/graph?focus=${encodeURIComponent(`org:${org.id}`)}`} className="btn btn-sm">
               Show in graph
             </Link>
           </div>
@@ -251,19 +261,8 @@ async function Sheet({ params }: { params: Promise<{ id: string }> }) {
         )}
       </header>
 
-      {/* Signals load on their own, so the page never waits for them. An
-          organization with no awards has none, and gets no row. */}
-      {org.award_count > 0 && (
-        <Suspense
-          fallback={
-            <SignalsFrame>
-              <EntitySignalsSkeleton company={company} />
-            </SignalsFrame>
-          }
-        >
-          <EntitySignals id={org.id} Frame={SignalsFrame} />
-        </Suspense>
-      )}
+      {/* An organization with no awards has no signals, and gets no row. */}
+      {org.award_count > 0 && <EntitySignals id={org.id} Frame={SignalsFrame} />}
 
       {org.path && (
         <Section title="Path to production" lede={pathReading(org.path)} className="mt-16">
@@ -316,7 +315,7 @@ async function Sheet({ params }: { params: Promise<{ id: string }> }) {
                   <li key={r.id} className="org-link border-b border-line py-3">
                     <div className="flex items-baseline justify-between gap-x-4">
                       <span className="name inline-flex min-w-0 items-center gap-2">
-                        <Link href={`/entity/${r.id}`} className="min-w-0 truncate">
+                        <Link prefetch={false} href={`/entity/${r.id}`} className="min-w-0 truncate">
                           {r.name}
                         </Link>
                         <GraphLink id={r.id} name={r.name} />
@@ -339,7 +338,7 @@ async function Sheet({ params }: { params: Promise<{ id: string }> }) {
                     className="flex items-baseline justify-between gap-x-4 border-b border-line py-3"
                   >
                     <span className="name min-w-0 truncate">
-                      <Link href={`/entity/${r.id}`}>{r.name}</Link>
+                      <Link prefetch={false} href={`/entity/${r.id}`}>{r.name}</Link>
                     </span>
                     <span className="shrink-0 text-muted">{r.relation === "parent" ? "part of" : "includes"}</span>
                   </li>
@@ -396,13 +395,11 @@ async function Sheet({ params }: { params: Promise<{ id: string }> }) {
   );
 }
 
-export default function EntityPage({ params }: { params: Promise<{ id: string }> }) {
+export default function EntityPage({ params }: { params: Params }) {
   return (
     <>
       <main className="entity-main relative mx-auto max-w-[71.75rem] px-4 sm:px-6">
-        <Suspense fallback={<div className="h-[70vh]" />}>
-          <Sheet params={params} />
-        </Suspense>
+        <Sheet params={params} />
       </main>
       <Footer />
     </>

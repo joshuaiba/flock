@@ -8,11 +8,6 @@ import { money } from "@/lib/format";
  *  filter (or null), and the grid span the page chose for it. */
 export type PanelProps = { days: number; tag: string | null; className?: string };
 
-/** The line a panel shows when the API did not answer. */
-export function Down() {
-  return <NoRows>The data service is not answering.</NoRows>;
-}
-
 /** A link that keeps the reader's window and category:
  *  "/forum/leaderboards?tab=rising&window=30&tag=maritime". The default window
  *  (90 days) is left out, as the filters do. */

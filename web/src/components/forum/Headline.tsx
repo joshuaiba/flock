@@ -1,19 +1,13 @@
-import { AsOf, Delta } from "@/components/Signals";
+import { Delta } from "@/components/Signals";
 import { money } from "@/lib/format";
+import { getRecord } from "@/lib/server";
 import { endDay, forSolicitations, periodLabel } from "@/lib/signals";
-import { getDefinitions, getOverview } from "./data";
+import { getOverview } from "./data";
 import type { PanelProps } from "./shared";
 import "./forum.css";
 
-// The top of the Forum: the data-through line and the summary row, four
-// totals in plain figures, each with its change against the prior period.
-
-/** "Data through Aug 19, 2026 · sample data", under the page title. */
-export async function AsOfLine({ days, tag }: PanelProps) {
-  const o = await getOverview(days, tag);
-  if (!o) return <p className="text-muted">The data service is not answering.</p>;
-  return <AsOf env={o} />;
-}
+// The top of the Forum: the summary row, four totals in plain figures, each
+// with its change against the prior period.
 
 /** One total: what it counts, the figure, and the line under it (the change,
  *  or why there is none). */
@@ -41,19 +35,13 @@ function Stat({
 /** Total dollars awarded, awards, new entrants and open solicitations in the
  *  window, each against the prior period. */
 export async function HeadlineStats({ days, tag }: PanelProps) {
-  const [o, defs] = await Promise.all([getOverview(days, tag), getDefinitions()]);
-  if (!o)
-    return (
-      <p className="mt-6 border-y border-line2 py-6 text-muted">
-        The data service is not answering, so there are no headline figures to show.
-      </p>
-    );
+  const [o, defs] = await Promise.all([getOverview(days, tag), getRecord()]);
   // With no solicitation source loaded there is nothing to count: say so,
   // rather than print a zero that looks like a finding.
-  const noSolicitations = defs != null && defs.opportunities === 0;
+  const noSolicitations = defs.opportunities === 0;
   // A change in dollars gets no percentage when the prior period is under the
   // baseline (see "About the numbers"); the overview carries no pct of its own.
-  const thinPrior = defs != null && o.prev_amount > 0 && o.prev_amount < defs.min_baseline;
+  const thinPrior = o.prev_amount > 0 && o.prev_amount < defs.min_baseline;
   return (
     <dl className="forum-kpis mt-6">
       <Stat label={`Awarded, ${periodLabel(o)}`} value={money(o.amount)} money>
@@ -78,21 +66,5 @@ export async function HeadlineStats({ days, tag }: PanelProps) {
         </Stat>
       )}
     </dl>
-  );
-}
-
-/** The summary row as quiet blocks, while the overview loads. */
-export function StatsSkeleton() {
-  return (
-    <div className="forum-kpis mt-6" aria-busy="true">
-      <span className="sr-only">Loading the headline figures</span>
-      {Array.from({ length: 4 }, (_, i) => (
-        <div key={i} className="forum-kpi" aria-hidden="true">
-          <span className="skeleton h-3 w-24" />
-          <span className="skeleton mt-3 h-9 w-28" />
-          <span className="skeleton mt-3 h-3 w-36 max-w-full" />
-        </div>
-      ))}
-    </div>
   );
 }

@@ -1,10 +1,10 @@
 import Link from "next/link";
 import { NoRows, OrgLink, Panel } from "@/components/Signals";
-import { serverGet } from "@/lib/api";
 import { day, money } from "@/lib/format";
+import { serverGet } from "@/lib/server";
 import { period, signalPath, type AwardRow, type Page } from "@/lib/signals";
 import { tagLabel, tagPhrase } from "@/lib/tags";
-import { Down, Scroll, type PanelProps } from "./shared";
+import { Scroll, type PanelProps } from "./shared";
 
 const WORDS = ["No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten"];
 
@@ -26,12 +26,6 @@ function reading(items: AwardRow[], when: string, tag: string | null): string {
  *  there is one. */
 export async function LargestAwards({ days, tag, className = "" }: PanelProps) {
   const d = await serverGet<Page<AwardRow>>(signalPath("largest-awards", { window: days, tag, limit: 10 }));
-  if (!d)
-    return (
-      <Panel title="Largest awards" className={className}>
-        <Down />
-      </Panel>
-    );
   return (
     <Panel
       title="Largest awards"
@@ -98,7 +92,7 @@ export async function LargestAwards({ days, tag, className = "" }: PanelProps) {
                     </td>
                     <td className="hidden max-w-0 md:table-cell md:w-[32%]">
                       {a.agency ? (
-                        <Link href={`/entity/${a.agency.id}`} className="block truncate font-medium no-underline hover:underline">
+                        <Link prefetch={false} href={`/entity/${a.agency.id}`} className="block truncate font-medium no-underline hover:underline">
                           {a.agency.name}
                         </Link>
                       ) : (

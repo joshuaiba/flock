@@ -6,7 +6,7 @@ import { tagLabel } from "@/lib/tags";
 import { getOverview } from "./data";
 import { MoneyBar, type MoneySegment } from "./MoneyBar";
 import { OliveSprig } from "./Olive";
-import { carry, Down, type PanelProps } from "./shared";
+import { carry, type PanelProps } from "./shared";
 
 // "Where the money went": the window's award dollars as parts of a whole, in
 // a tall segmented bar with the exact figures in a table under it. This is the
@@ -52,15 +52,6 @@ function leadTag(f: MoneyFamily): string | null {
 export async function WhereTheMoneyWent({ days, tag, className = "" }: PanelProps) {
   const o = await getOverview(days, tag);
   const frame = `flex scroll-mt-20 flex-col ${className}`;
-  if (!o)
-    return (
-      <section id="money" className={frame}>
-        <Heading total={null} />
-        <div className="mt-4">
-          <Down />
-        </div>
-      </section>
-    );
   // An API from before this chart: there is nothing to draw, so no section.
   const m = o.money_by_family;
   if (!m) return null;
@@ -177,7 +168,7 @@ export async function WhereTheMoneyWent({ days, tag, className = "" }: PanelProp
                     aria-hidden="true"
                   />
                   {r.href ? (
-                    <Link href={r.href} scroll={false} className="no-underline hover:underline" title={r.action}>
+                    <Link prefetch={false} href={r.href} scroll={false} className="no-underline hover:underline" title={r.action}>
                       {r.name}
                     </Link>
                   ) : (
@@ -194,18 +185,6 @@ export async function WhereTheMoneyWent({ days, tag, className = "" }: PanelProp
           </tbody>
         </table>
       </div>
-    </section>
-  );
-}
-
-/** The section while the overview loads. */
-export function MoneySkeleton({ className = "" }: { className?: string }) {
-  return (
-    <section className={className} aria-busy="true">
-      <h2 className="panel-title">Where the money went</h2>
-      <span className="sr-only">Loading</span>
-      <span className="skeleton mt-3 h-3.5 w-full max-w-md" aria-hidden="true" />
-      <span className="skeleton mt-5 h-[46px] w-full" aria-hidden="true" />
     </section>
   );
 }

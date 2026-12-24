@@ -3,7 +3,6 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useId, useRef, useState } from "react";
-import { clientGet, type Summary } from "@/lib/api";
 import { useStore } from "@/lib/store";
 import { CommandPalette } from "./CommandPalette";
 
@@ -25,27 +24,6 @@ const LINKS: { href: string; label: string; short?: string; tiny?: boolean }[] =
 const ITEM =
   "inline-flex h-7 items-center rounded-[5px] px-1.5 text-[0.8125rem] leading-none whitespace-nowrap no-underline transition-colors sm:px-3 md:px-4";
 
-let sampleSeen: boolean | null = null; // asked once per page load
-
-/** True when the API says it is serving sample data. */
-function useSample(): boolean {
-  const [sample, setSample] = useState(sampleSeen ?? false);
-  useEffect(() => {
-    if (sampleSeen != null) return;
-    const ctl = new AbortController();
-    clientGet<Summary>("summary", ctl.signal)
-      .then((s) => {
-        sampleSeen = !!s.sample;
-        setSample(sampleSeen);
-      })
-      .catch(() => {
-        /* no data service: no badge */
-      });
-    return () => ctl.abort();
-  }, []);
-  return sample;
-}
-
 /** The top bar: the wordmark, then forum, graph, field report and about as
  *  plain words (the current page in the text color, on a copper rule), and at
  *  the right the sample-data mark, the watchlist count, the command palette
@@ -53,13 +31,12 @@ function useSample(): boolean {
  *  when there is room; on a phone they sit just to the right of the wordmark.
  *  The bar has no box of its own: a veil of page color keeps its words
  *  readable when a page scrolls under it. */
-export function Nav() {
+export function Nav({ sample }: { sample: boolean }) {
   const path = usePathname();
   const { pins } = useStore();
-  const sample = useSample();
   return (
     <header className="site-nav fixed inset-x-0 top-0 z-30 flex h-16 items-center justify-between px-4 sm:px-8">
-      <Link href="/" className="font-display text-[1.75rem] leading-none text-ink no-underline" aria-label="flock, home">
+      <Link prefetch={false} href="/" className="font-display text-[1.75rem] leading-none text-ink no-underline" aria-label="flock, home">
         flock
       </Link>
       <nav
@@ -72,6 +49,8 @@ export function Nav() {
           return (
             <Link
               key={l.href}
+              // The graph carries a whole window's awards: fetched on the click.
+              prefetch={l.href === "/graph" ? false : undefined}
               href={l.href}
               aria-current={active ? "page" : undefined}
               aria-label={l.short ? l.label : undefined}
@@ -100,6 +79,7 @@ export function Nav() {
         {/* The watchlist is a panel on the Forum; the bar only counts it. */}
         {pins.length > 0 && (
           <Link
+            prefetch={false}
             href="/forum#watchlist"
             className={`${ITEM} hidden !px-0 text-muted hover:text-ink md:inline-flex`}
             aria-label={`Watchlist, ${pins.length} ${pins.length === 1 ? "organization" : "organizations"}`}

@@ -1,80 +1,23 @@
-import Link from "next/link";
 import "../forum/forum.css";
 import { Empty } from "@/components/Empty";
 import { NoRows, Panel, SkeletonRows } from "@/components/Signals";
-import { serverGet } from "@/lib/api";
 import { day } from "@/lib/format";
-import { periodLabel, priorLabel, WINDOWS, type Page } from "@/lib/signals";
+import { periodLabel, priorLabel, WINDOWS, type Definitions, type Page } from "@/lib/signals";
 import { tagLabel } from "@/lib/tags";
+import { QueryLink } from "../UrlSearch";
+import { columnsOf, type Answer } from "./answer";
 import type { Board, Column, Ctx } from "./boards";
-import { getRecord } from "./record";
-import {
-  defaultSort,
-  LEDGER_ID,
-  PAGE_SIZE,
-  sameSort,
-  sortHref,
-  tabOf,
-  viewHref,
-  type Order,
-  type Sort,
-  type View,
-} from "./view";
+import { LEDGER_ID, PAGE_SIZE, sortHref, tabOf, viewHref, type Sort, type View } from "./view";
 
-// One leaderboard, drawn from its description in boards.tsx: the request, the
-// table with its sortable headers, the paging line, and the states around it
-// (nothing to show, nothing to compare with, API not answering).
+// One leaderboard, drawn from its description in boards.tsx and the rows that
+// askBoard brought (answer.ts): the table with its sortable headers, the paging
+// line, and the states around it (nothing to show, nothing to compare with).
 
 // Paging links jump to the ledger's top; this keeps it clear of the top bar.
 const CARD = "scroll-mt-24";
 
-/** Are two neighbouring values in the order asked for? Names are compared
- *  loosely: the database's alphabet is not exactly JavaScript's, and this must
- *  never call a correctly sorted list unsorted. */
-function agrees(a: number | string, b: number | string, order: Order): boolean {
-  const [lo, hi] = order === "asc" ? [a, b] : [b, a];
-  if (typeof lo === "number" && typeof hi === "number") return lo <= hi;
-  const x = String(lo);
-  const y = String(hi);
-  return (
-    x <= y ||
-    x.localeCompare(y, "en", { sensitivity: "base" }) <= 0 ||
-    x.localeCompare(y, "en", { sensitivity: "base", ignorePunctuation: true }) <= 0
-  );
-}
-
-/** True when the rows are ordered by `value` as asked, blanks last (the API
- *  puts them last in both directions). */
-function inOrder<R>(rows: R[], value: (row: R) => number | string | null, order: Order): boolean {
-  let last: number | string | null = null;
-  let blanks = false;
-  for (const row of rows) {
-    const v = value(row);
-    if (v == null) {
-      blanks = true;
-      continue;
-    }
-    if (blanks || (last != null && !agrees(last, v, order))) return false;
-    last = v;
-  }
-  return true;
-}
-
-/** Ask for the rows in one order. Null when the API did not answer, refused
- *  the sort, or sent rows that are not in it. The last case is an API that
- *  predates a sort option: it ignores the parameter instead of refusing it,
- *  and the page must not put a sort mark over rows that are not sorted. */
-async function load<R, P extends Page<R>>(board: Board<R, P>, view: View, sort: Sort): Promise<P | null> {
-  const usual = sameSort(sort, defaultSort(tabOf(view.tab)));
-  const page = await serverGet<P>(board.path(view, usual ? null : sort));
-  if (!page || usual) return page;
-  const value = board.columns.find((c) => c.sort === sort.sort)?.value;
-  return value && !inOrder(page.items, value, sort.order) ? null : page;
-}
-
-/** The section while its rows load. It carries the ledger's id: a paging link
- *  jumps to `#ledger` when the navigation commits, and this is what is on
- *  screen then. */
+/** The section while its rows load. It carries the ledger's id, which paging
+ *  links jump to. */
 export function LedgerSkeleton({ title }: { title?: string }) {
   return (
     <section id={LEDGER_ID} className={CARD} aria-busy="true">
@@ -125,7 +68,7 @@ function Head<R, P>({
     <th scope="col" className={align} title={col.hint} aria-sort={on ? (on === "asc" ? "ascending" : "descending") : undefined}>
       {/* On a column of figures the caret sits before the word, so the word
           ends where the figures do. */}
-      <Link href={href} scroll={false} className={`inline-flex items-center gap-1 hover:text-ink ${col.num ? "flex-row-reverse" : ""}`}>
+      <QueryLink href={href} className={`inline-flex items-center gap-1 hover:text-ink ${col.num ? "flex-row-reverse" : ""}`}>
         {col.head}
         <span className="sr-only">: sort {next === "asc" ? "ascending" : "descending"}</span>
         {/* The caret keeps its place on every sortable header, so the columns
@@ -144,7 +87,7 @@ function Head<R, P>({
         >
           <path d={(on ?? next) === "asc" ? "M2 6.5 5 3.5l3 3" : "M2 3.5 5 6.5l3-3"} />
         </svg>
-      </Link>
+      </QueryLink>
     </th>
   );
 }
@@ -156,9 +99,9 @@ function Pager<R>({ page, view }: { page: Page<R>; view: View }) {
   const to = page.offset + page.items.length;
   const step = (label: string, target: number, on: boolean) =>
     on ? (
-      <Link href={viewHref(view, { page: target }, LEDGER_ID)} className="btn btn-sm">
+      <QueryLink href={viewHref(view, { page: target }, LEDGER_ID)} className="btn btn-sm">
         {label}
-      </Link>
+      </QueryLink>
     ) : (
       // No such page: the same button, faded, so the row does not jump
       // between pages. Hidden from screen readers, which have the count.
@@ -181,23 +124,17 @@ function Pager<R>({ page, view }: { page: Page<R>; view: View }) {
   );
 }
 
-export async function Ledger<R, P extends Page<R>>({ board, view }: { board: Board<R, P>; view: View }) {
-  const usual = defaultSort(tabOf(view.tab));
-  const asked: Sort = { sort: view.sort, order: view.order };
-  // Started now, read after the rows: the two requests run side by side.
-  const pending = getRecord();
-
-  // If the order asked for cannot be had: once more in the endpoint's own order.
-  let page: P | null = await load(board, view, asked);
-  let active: Sort | null = asked;
-  if (!page && !sameSort(asked, usual)) {
-    page = await load(board, view, usual);
-    active = usual;
-  }
-  if (!page)
-    return <Empty title="Nothing to rank right now">The data service is not answering, so there are no figures to show.</Empty>;
-  const fellBack = !sameSort(asked, active);
-
+export function Ledger<R, P extends Page<R>>({
+  board,
+  view,
+  answer: { page, active, fellBack },
+  record,
+}: {
+  board: Board<R, P>;
+  view: View;
+  answer: Answer<P>;
+  record: Definitions;
+}) {
   const prior = page.coverage.prior_complete;
   // The topics board counts solicitations, and the API judges its prior period by them.
   const bySolicitations = board.tab === "topics";
@@ -206,18 +143,8 @@ export async function Ledger<R, P extends Page<R>>({ board, view }: { board: Boa
     ? `Our ${bySolicitations ? "solicitation record" : "data"} begins ${day(began)}, after ${priorLabel(page.window_days)} began, so there is no full earlier period to compare with.`
     : `There are no ${bySolicitations ? "solicitations" : "awards"} on record yet, so there is no earlier period to compare with.`;
 
-  // Columns that compare with the prior period go when there is none. If the
-  // rows were ordered by one of them, ask again in an order the reader can see.
-  const columns = prior ? board.columns : board.columns.filter((c) => !c.needsPrior);
-  if (active && !columns.some((c) => c.sort === active?.sort)) {
-    const instead = board.noPriorSort ?? usual;
-    const again =
-      !sameSort(instead, active) && columns.some((c) => c.sort === instead.sort) ? await load(board, view, instead) : null;
-    if (again) page = again;
-    active = again ? instead : null;
-  }
-
-  const ctx: Ctx<P> = { page, view, active, record: await pending };
+  const columns = columnsOf(board, page);
+  const ctx: Ctx<P> = { page, view, active, record };
   const title = board.title;
   // Kept to a readable measure: the section is as wide as the widest table.
   const note = <span className="block max-w-3xl">{board.note(ctx)}</span>;
@@ -239,7 +166,7 @@ export async function Ledger<R, P extends Page<R>>({ board, view }: { board: Boa
         {page.total > 0 ? (
           // A page number past the end, most likely from an old link.
           <NoRows>
-            There is no page {view.page} of this list. <Link href={viewHref(view, { page: 1 })}>Back to the first page</Link>
+            There is no page {view.page} of this list. <QueryLink href={viewHref(view, { page: 1 })}>Back to the first page</QueryLink>
           </NoRows>
         ) : (
           <Empty title={board.empty.title}>{board.empty.text(ctx)}</Empty>

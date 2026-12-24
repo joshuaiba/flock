@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { LinkWait } from "../LinkWait";
 import { tabHref, TABS, type View } from "./view";
 import "../forum/forum.css";
 
@@ -12,12 +13,15 @@ export function Tabs({ view }: { view: View }) {
         {TABS.map((tab) => (
           <li key={tab.key}>
             <Link
+              prefetch={false}
+              rel="nofollow"
               href={tabHref(view, tab)}
               scroll={false}
               aria-current={tab.key === view.tab ? "page" : undefined}
               className="forum-tab"
             >
               {tab.label}
+              <LinkWait />
             </Link>
           </li>
         ))}

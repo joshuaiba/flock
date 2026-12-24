@@ -1,4 +1,5 @@
-// Types and fetch helpers for the read-only FastAPI service (pipeline/api).
+// Types and the browser's fetch helper for the read-only FastAPI service
+// (pipeline/api). The server's are in server.ts.
 
 export type Summary = {
   awards_30d: number;
@@ -144,26 +145,11 @@ export type Digest = {
   }[];
 };
 
-/** Base URL of the API service. On Vercel (and under `vercel dev`) API_URL is
- *  injected by the web service's binding to the api service (vercel.json); it
- *  resolves at request time only, never during `next build`. Locally it falls
- *  back to `uv run python -m pipeline.api.dev`. */
-function apiBase(): string {
-  const base = process.env.API_URL ?? "http://127.0.0.1:8000";
-  // new URL() drops the last path segment of a base without a trailing slash.
-  return base.endsWith("/") ? base : `${base}/`;
-}
-
-/** Server-side fetch, straight to the API. Returns null when it is unreachable
- *  or the row does not exist, so pages can show an empty state. */
-export async function serverGet<T>(path: string): Promise<T | null> {
-  try {
-    const res = await fetch(new URL(`api/${path}`, apiBase()), { cache: "no-store" });
-    if (!res.ok) return null;
-    return (await res.json()) as T;
-  } catch {
-    return null;
-  }
+/** The same request, marked with the nightly load it is about. The API ignores
+ *  the mark, but every cache on the way (the CDN, the API's own memory) keys on
+ *  it, so an answer from before the load is never mixed with one from after. */
+export function ofLoad(path: string, refreshedAt: string): string {
+  return `${path}${path.includes("?") ? "&" : "?"}load=${encodeURIComponent(refreshedAt)}`;
 }
 
 /** Browser fetch, same origin. On Vercel the top-level /api rewrite in

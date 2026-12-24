@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { clientGet } from "@/lib/api";
 import { day, moneyRound, spell } from "@/lib/format";
 import {
@@ -23,7 +23,6 @@ import {
   type Flows,
   type WindowKey,
 } from "@/lib/flows";
-import { Empty } from "../Empty";
 import { ConstellationView } from "./ConstellationView";
 import { FilterRail, MINIMUMS } from "./FilterRail";
 import { FlowView, type Fresh } from "./FlowView";
@@ -81,7 +80,8 @@ function readUrl(search: string): UrlState {
   };
 }
 
-function writeUrl(key: WindowKey, s: UrlState): void {
+/** Put the state in the address. Returns the query string it wrote. */
+function writeUrl(key: WindowKey, s: UrlState): string {
   const q = new URLSearchParams(window.location.search);
   const put = (name: string, value: string | null) => (value ? q.set(name, value) : q.delete(name));
   put("window", key);
@@ -96,16 +96,39 @@ function writeUrl(key: WindowKey, s: UrlState): void {
   put("new", s.fresh ? "1" : null);
   const next = `?${q.toString()}`;
   if (next !== window.location.search) window.history.replaceState(null, "", next);
+  return q.toString();
 }
 
-export function Explorer({ initial, search }: { initial: Flows | null; search: string }) {
-  const [data, setData] = useState<Flows | null>(initial);
+/** Does the answer hold this company or agency? */
+const holds = (d: Flows, id: string) => [...d.companies, ...d.agencies].some((p) => p.id === id);
+
+/** `search` is the address's query string, or null in the server's HTML, which
+ *  is drawn before it is known: then this is the default view, and it leaves
+ *  the address alone. `onWrite` is told each query string this puts there. */
+export function Explorer({
+  initial,
+  search,
+  onWrite,
+}: {
+  initial: Flows;
+  search: string | null;
+  onWrite: (search: string) => void;
+}) {
+  const [data, setData] = useState<Flows>(initial);
   const [pending, setPending] = useState(false);
   const [failed, setFailed] = useState(false);
   const [gen, setGen] = useState(0);
-  // The address as the server saw it, so the first render here matches its HTML.
-  const [state, setState] = useState<UrlState>(() => readUrl(search));
-  const ready = useRef(false);
+  const [state, setState] = useState<UrlState>(() => readUrl(search ?? ""));
+  // The window to fetch before anything is drawn, if `initial` is not the one
+  // the address wants. Going back to a page whose window was changed on screen
+  // finds the window it was opened with. And a link that names an entity
+  // (`?focus=org:12`) and no window widens to everything on record when the
+  // default window does not hold it.
+  const [missing, setMissing] = useState<WindowKey | null>(() => {
+    const key = parseWindowKey(new URLSearchParams(search ?? "").get("window"));
+    if (key) return key === initial.window.key ? null : key;
+    return state.focus?.startsWith("org:") && !holds(initial, state.focus) ? "all" : null;
+  });
   const { view, focus, hops, filters } = state;
   const patch = useCallback((p: Partial<UrlState>) => setState((s) => ({ ...s, ...p })), []);
   const setFilters = useCallback(
@@ -113,18 +136,27 @@ export function Explorer({ initial, search }: { initial: Flows | null; search: s
     [],
   );
 
-  useEffect(() => {
-    ready.current = true;
-  }, []);
   // Keep the address in step with the state, the window included: the default
   // window is written out, so a copied link opens on the same days.
   useEffect(() => {
-    if (ready.current && data) writeUrl(data.window.key, state);
-  }, [state, data]);
+    if (search !== null && !missing) onWrite(writeUrl(data.window.key, state));
+  }, [state, data, search, missing, onWrite]);
+
+  useEffect(() => {
+    if (!missing) return;
+    const named = !!parseWindowKey(new URLSearchParams(search ?? "").get("window"));
+    clientGet<Flows>(`flows?window=${missing}`)
+      .then((d) => {
+        if (named || (state.focus && holds(d, state.focus))) setData(d);
+      })
+      .catch(() => setFailed(named))
+      .finally(() => setMissing(null));
+    // Once, for the address it was opened with.
+  }, []);
 
   const loadWindow = useCallback(
     (key: WindowKey) => {
-      if (!data || key === data.window.key) return;
+      if (key === data.window.key) return;
       const ctl = new AbortController();
       setPending(true);
       setFailed(false);
@@ -140,28 +172,18 @@ export function Explorer({ initial, search }: { initial: Flows | null; search: s
     },
     [data, setFilters],
   );
-  // The API was not answering when the page was rendered: ask again from here.
-  useEffect(() => {
-    if (initial) return;
-    const key = parseWindowKey(new URLSearchParams(window.location.search).get("window"));
-    clientGet<Flows>(key ? `flows?window=${key}` : "flows")
-      .then(setData)
-      .catch(() => setFailed(true));
-  }, [initial]);
-
-  const who = useMemo(() => (data ? names(data) : new Map()), [data]);
+  const who = useMemo(() => names(data), [data]);
   const order = useMemo(() => {
     const m = new Map<string, number>();
-    if (!data) return m;
     data.agencies.forEach((a, i) => m.set(a.id, i));
     data.companies.forEach((c, i) => m.set(c.id, i));
     [...data.missions].sort(byDollars).forEach((x, i) => m.set(x.id, i));
     return m;
   }, [data]);
 
-  const last = useLastVisit(data?.max_award_id);
+  const last = useLastVisit(data.max_award_id);
   const freshSets = useMemo(() => {
-    if (!data || !last) return null;
+    if (!last) return null;
     const awards = new Set(data.awards.filter((a) => a.id > last.maxAwardId).map((a) => a.id));
     const companies = new Set(data.companies.filter((c) => (c.first_award_id ?? 0) > last.maxAwardId).map((c) => c.id));
     return { awards, companies };
@@ -171,7 +193,7 @@ export function Explorer({ initial, search }: { initial: Flows | null; search: s
   // The window's awards under every filter but the brush (what the timeline
   // draws), and under the brush too (what everything else counts).
   const unbrushed = useMemo(
-    () => (data ? filterAwards(data.awards, { ...filters, from: null, to: null }) : []),
+    () => filterAwards(data.awards, { ...filters, from: null, to: null }),
     [data, filters],
   );
   const inView = useMemo(
@@ -181,21 +203,17 @@ export function Explorer({ initial, search }: { initial: Flows | null; search: s
   const model = useMemo(() => buildModel(inView, filters.missions), [inView, filters.missions]);
   const counts = useMemo(() => {
     const m = new Map<string, Set<string>>();
-    if (!data) return new Map<string, number>();
     for (const a of filterAwards(data.awards, { ...filters, missions: null }))
       for (const s of a.missions) (m.get(s) ?? m.set(s, new Set()).get(s)!).add(a.company);
     return new Map([...m].map(([k, v]) => [k, v.size]));
   }, [data, filters]);
 
-  if (!data) {
-    return failed ? (
-      <Empty title="The map is quiet">The data service is not answering. Try again in a moment.</Empty>
-    ) : (
+  if (missing)
+    return (
       <div className="ex-wrap">
         <div className="skeleton ex-skeleton" aria-hidden="true" />
       </div>
     );
-  }
 
   const w = data.window;
   const brush: Brush = filters.from && filters.to ? { from: filters.from, to: filters.to } : null;
@@ -480,7 +498,7 @@ export function Explorer({ initial, search }: { initial: Flows | null; search: s
           <>
             Data through {day(w.latest_data_date)}. USAspending publishes Defense contracts about 90 days after they are
             signed, so every window ends on the newest award on record, not on today.{" "}
-            <Link href="/about/numbers">How the numbers are counted</Link>
+            <Link prefetch={false} href="/about/numbers">How the numbers are counted</Link>
             {data.sample ? " · Sample data" : ""}
           </>
         ) : (

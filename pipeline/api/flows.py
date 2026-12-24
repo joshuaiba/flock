@@ -44,19 +44,23 @@ def _today() -> date:
     return datetime.now(UTC).date()
 
 
-def latest_and_days(conn: psycopg.Connection) -> tuple[date | None, dict[date, int], bool]:
-    """The newest award's day, the number of awards on each day, and whether
-    the database holds the synthetic seed rows."""
+def latest_and_days(
+    conn: psycopg.Connection,
+) -> tuple[date | None, dict[date, int], int | None, bool]:
+    """The newest award's day, the number of awards on each day, the highest
+    award id, and whether the database holds the synthetic seed rows. An award
+    without a recipient counts for the highest id only."""
     rows = _rows(
         conn,
         AWARDS_CTE
-        + "SELECT aa.day, count(*) AS n FROM aa WHERE aa.recipient_id IS NOT NULL GROUP BY aa.day",
+        + "SELECT aa.day, count(aa.recipient_id) AS n, max(aa.id) AS id FROM aa GROUP BY aa.day",
     )
-    days = {r["day"]: r["n"] for r in rows}
+    days = {r["day"]: r["n"] for r in rows if r["n"]}
+    max_id = max((r["id"] for r in rows), default=None)
     sample = bool(
         _rows(conn, "SELECT EXISTS (SELECT 1 FROM awards WHERE source = 'seed') AS s")[0]["s"]
     )
-    return (max(days) if days else None), days, sample
+    return (max(days) if days else None), days, max_id, sample
 
 
 def flows(
@@ -66,7 +70,7 @@ def flows(
     "recent"); None picks the default, the first window with an award in it.
     Raises KeyError for an unknown key."""
     today = today or _today()
-    latest, per_day, sample = latest_and_days(conn)
+    latest, per_day, max_id, sample = latest_and_days(conn)
     counts = windows.count_by_window(per_day, latest)
     chosen = window is None
     key = windows.default_key(counts) if chosen else windows.canonical(window)
@@ -78,8 +82,9 @@ def flows(
         conn,
         AWARDS_CTE
         + """
-        SELECT aa.id, aa.day, aa.amount, aa.recipient_id, aa.agency_id, aa.opportunity_id,
-               aa.tags, aa.url, aa.source, aa.source_id, left(aa.description, 180) AS description
+        SELECT aa.id, aa.day, aa.amount::float8 AS amount, aa.recipient_id, aa.agency_id,
+               aa.opportunity_id, aa.tags, aa.url, aa.source, aa.source_id,
+               left(aa.description, 180) AS description
         FROM aa
         WHERE aa.recipient_id IS NOT NULL
           AND (%(start)s::date IS NULL OR aa.day >= %(start)s::date)
@@ -148,7 +153,7 @@ def flows(
             {
                 "id": a["id"],
                 "day": a["day"],
-                "amount": float(a["amount"]) if a["amount"] is not None else None,
+                "amount": a["amount"],
                 "agency": ag,
                 "company": co,
                 "missions": tags,
@@ -219,7 +224,6 @@ def flows(
             ids=[int(k.split(":")[1]) for k in companies],
         )
     }
-    max_id = _rows(conn, AWARDS_CTE + "SELECT max(aa.id) AS id FROM aa")[0]["id"]
 
     def named(p: dict, fallback_kind: str) -> dict:
         o = names.get(p["id"])

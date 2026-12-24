@@ -1,14 +1,19 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { Suspense } from "react";
-import { Empty } from "@/components/Empty";
+import { notFound } from "next/navigation";
 import { Footer } from "@/components/Footer";
 import { AsOf } from "@/components/Signals";
-import { serverGet } from "@/lib/api";
 import { day, dollars } from "@/lib/format";
-import { signalPath, type Definitions } from "@/lib/signals";
+import { getRecord } from "@/lib/server";
+import type { Definitions } from "@/lib/signals";
 
-export const metadata: Metadata = { title: "About the numbers" };
+export const metadata: Metadata = { title: "About the numbers", alternates: { canonical: "/about/numbers" } };
+
+// Drawn once, on the first visit after a deploy, then served from the CDN until
+// the next nightly load (see src/lib/rewrites.ts and src/lib/server.ts).
+export const dynamic = "force-static";
+export const revalidate = 86400;
+export const generateStaticParams = () => [];
 
 const count = (n: number) => n.toLocaleString("en-US");
 
@@ -56,14 +61,7 @@ function limits(d: Definitions): { lead: string; rest: string }[] {
 }
 
 async function Numbers() {
-  const d = await serverGet<Definitions>(signalPath("definitions", {}));
-  if (!d)
-    return (
-      <Empty title="The ledger is closed">
-        The data service is not answering, so the definitions cannot be shown.{" "}
-        <Link href="/forum">Back to the Forum</Link>
-      </Empty>
-    );
+  const d = await getRecord();
 
   return (
     <article>
@@ -114,7 +112,7 @@ async function Numbers() {
       </section>
 
       <p className="mt-10">
-        <Link href="/forum" className="btn">
+        <Link prefetch={false} href="/forum" className="btn">
           Back to the Forum
         </Link>
       </p>
@@ -122,25 +120,12 @@ async function Numbers() {
   );
 }
 
-export default function AboutNumbersPage() {
+export default async function AboutNumbersPage({ params }: { params: Promise<{ edition: string }> }) {
+  if ((await params).edition !== "latest") notFound();
   return (
     <>
       <main className="mx-auto max-w-[41.75rem] px-4 pt-28 sm:px-6 sm:pt-32">
-        <Suspense
-          fallback={
-            <section className="min-h-[70vh]" aria-busy="true">
-              <span className="sr-only">Loading</span>
-              <span className="skeleton h-12 w-80 max-w-full" />
-              <div className="mt-10 space-y-4" aria-hidden="true">
-                {[92, 100, 84, 96, 70, 88, 62].map((w, i) => (
-                  <span key={i} className="skeleton h-4" style={{ width: `${w}%` }} />
-                ))}
-              </div>
-            </section>
-          }
-        >
-          <Numbers />
-        </Suspense>
+        <Numbers />
       </main>
       <Footer width="reading" />
     </>

@@ -849,3 +849,8 @@ html[data-still]::view-transition-group(*) {
   animation: none !important;
   transition-duration: 0s !important;
 }
+
+/* A link whose page is still on the way (components/LinkWait.tsx). */
+a:has(> .link-wait[data-pending]) {
+  opacity: 0.6;
+}

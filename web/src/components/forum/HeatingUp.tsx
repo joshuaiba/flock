@@ -1,11 +1,10 @@
 import { SeriesChart } from "@/components/SeriesChart";
 import { Panel, signedPct } from "@/components/Signals";
-import { serverGet } from "@/lib/api";
 import { plural } from "@/lib/format";
+import { getRecord, serverGet } from "@/lib/server";
 import { bucketLabels, endDay, pct, period, priorLabel, signalPath, type TopicPage, type TopicRow } from "@/lib/signals";
 import { tagLabel, tagPhrase } from "@/lib/tags";
-import { getDefinitions } from "./data";
-import { Down, PanelEmpty, type PanelProps } from "./shared";
+import { PanelEmpty, type PanelProps } from "./shared";
 
 // Topic heat: solicitations posted per category, this period against the last.
 // Solicitations come before money, so this is the Forum's leading indicator.
@@ -99,14 +98,8 @@ export async function HeatingUp({ days, tag, className = "" }: PanelProps) {
   // topic is listed and the chosen one is marked.
   const [d, defs] = await Promise.all([
     serverGet<TopicPage>(signalPath("topics", { window: days })),
-    getDefinitions(),
+    getRecord(),
   ]);
-  if (!d)
-    return (
-      <Panel title="Heating up" className={className}>
-        <Down />
-      </Panel>
-    );
 
   if (d.items.length === 0)
     return (
@@ -116,7 +109,7 @@ export async function HeatingUp({ days, tag, className = "" }: PanelProps) {
         note="Solicitations posted per category. Demand shows here before it shows as awards."
       >
         <PanelEmpty>
-          {defs != null && defs.opportunities === 0
+          {defs.opportunities === 0
             ? "No solicitation source is loaded yet, so there are no topics to rank. This panel fills in once one is."
             : `No solicitations were posted in ${period(d)} or in ${priorLabel(days)}.`}
         </PanelEmpty>

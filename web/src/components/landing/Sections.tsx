@@ -155,12 +155,12 @@ export function ThreeWays({ data }: { data: Flows }) {
       <div className="ld-ways">
         {WAYS.map(({ title, body, href, cta, Thumb }) => (
           <article key={title} className="ld-way">
-            <Link href={href} className="ld-way-art" tabIndex={-1} aria-hidden="true">
+            <Link prefetch={false} href={href} className="ld-way-art" tabIndex={-1} aria-hidden="true">
               <Thumb data={data} />
             </Link>
             <h3>{title}</h3>
             <p>{body}</p>
-            <Link href={href} className="ld-way-link">
+            <Link prefetch={false} href={href} className="ld-way-link">
               {cta}
             </Link>
           </article>
@@ -187,13 +187,14 @@ export function Report({ data }: { data: Flows }) {
             <li key={c.id}>
               <span className="ld-rank">{i + 1}</span>
               <span className="ld-leader">
-                <Link href={focus(c.id, "constellation")}>{who.get(c.id)?.label ?? c.name}</Link>
+                <Link prefetch={false} href={focus(c.id, "constellation")}>{who.get(c.id)?.label ?? c.name}</Link>
                 <span className="ld-leader-sub">{c.missions.slice(0, 2).map(missionLabel).join(" · ")}</span>
                 <span className="ld-bar" aria-hidden="true">
                   <span style={{ width: `${Math.max(1.5, (c.dollars / top) * 100)}%` }} />
                 </span>
               </span>
               <Link
+                prefetch={false}
                 href={`${focus(c.id, "flow")}#ex-records`}
                 className="ld-amount"
                 title={`${dollars(c.dollars)} across ${c.awards} ${c.awards === 1 ? "award" : "awards"} · see the records`}
@@ -203,7 +204,7 @@ export function Report({ data }: { data: Flows }) {
             </li>
           ))}
         </ol>
-        <Link href="/forum/leaderboards" className="ld-way-link">
+        <Link prefetch={false} href="/forum/leaderboards" className="ld-way-link">
           The full leaderboard
         </Link>
       </div>
@@ -212,7 +213,7 @@ export function Report({ data }: { data: Flows }) {
         <ul className="ld-missions">
           {missions.map((m) => (
             <li key={m.id}>
-              <Link href={focus(m.id)}>{missionLabel(m.slug)}</Link>
+              <Link prefetch={false} href={focus(m.id)}>{missionLabel(m.slug)}</Link>
               <span className="ld-bar" aria-hidden="true">
                 <span
                   style={{
@@ -222,6 +223,7 @@ export function Report({ data }: { data: Flows }) {
                 />
               </span>
               <Link
+                prefetch={false}
                 href={`${focus(m.id)}#ex-records`}
                 className="ld-count"
                 title={`${moneyRound(m.dollars)} awarded · see the records`}

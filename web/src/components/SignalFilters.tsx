@@ -2,8 +2,10 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { useTransition } from "react";
 import { endDay, WINDOWS, windowLabel } from "@/lib/signals";
 import { TAGS, tagLabel } from "@/lib/tags";
+import { LinkWait } from "./LinkWait";
 
 /** The window selector and the category filter, shared by the Forum and the
  *  leaderboards. The state lives in the URL (`?window=90&tag=maritime`), so a
@@ -11,9 +13,7 @@ import { TAGS, tagLabel } from "@/lib/tags";
  *
  *  A window ends on the newest award on record, not today, so the buttons
  *  carry that day after them: "30 days · 90 days · 1 year, to Aug 19".
- *  `asOf` is that day; leave it undefined while it is still loading (its
- *  place is held, so nothing moves when it arrives) and pass null when it
- *  cannot be known. */
+ *  `asOf` is that day. */
 export function SignalFilters({
   basePath,
   window: current,
@@ -26,12 +26,13 @@ export function SignalFilters({
   basePath: string;
   window: number;
   tag: string | null;
-  asOf?: string | null;
+  asOf: string;
   params?: Record<string, string | undefined>;
   showTag?: boolean;
   className?: string;
 }) {
   const router = useRouter();
+  const [waiting, start] = useTransition();
   const href = (next: Record<string, string | number | null>) => {
     const q = new URLSearchParams();
     const all = { ...params, window: String(current), tag: tag ?? undefined, ...next };
@@ -44,26 +45,33 @@ export function SignalFilters({
   };
   return (
     <div className={`flex flex-wrap items-center gap-x-3 gap-y-2 ${className}`}>
-      <div className="seg" role="group" aria-label={asOf ? `Window, ending ${endDay(asOf)}` : "Window"}>
+      <div className="seg" role="group" aria-label={`Window, ending ${endDay(asOf)}`}>
         {WINDOWS.map((w) => (
-          <Link key={w} href={href({ window: w })} scroll={false} aria-current={w === current ? "true" : undefined}>
+          <Link
+            key={w}
+            href={href({ window: w })}
+            prefetch={false}
+            rel="nofollow"
+            scroll={false}
+            aria-current={w === current ? "true" : undefined}
+          >
             {windowLabel(w)}
+            <LinkWait />
           </Link>
         ))}
       </div>
-      {asOf ? (
-        <span className="whitespace-nowrap text-muted" title="The windows end on the newest award on record">
-          to {endDay(asOf)}
-        </span>
-      ) : (
-        asOf === undefined && <span className="skeleton h-3.5 w-[4.25rem]" aria-hidden="true" />
-      )}
+      <span className="whitespace-nowrap text-muted" title="The windows end on the newest award on record">
+        to {endDay(asOf)}
+      </span>
       {showTag && (
         <select
           aria-label="Category"
           value={tag ?? ""}
-          onChange={(e) => router.push(href({ tag: e.target.value || null }), { scroll: false })}
-          className="field w-[13.5rem] max-w-full"
+          onChange={(e) => {
+            const to = href({ tag: e.target.value || null });
+            start(() => router.push(to, { scroll: false }));
+          }}
+          className={`field w-[13.5rem] max-w-full ${waiting ? "opacity-60" : ""}`}
         >
           <option value="">All categories</option>
           {TAGS.map((t) => (
