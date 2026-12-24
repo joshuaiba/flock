@@ -367,7 +367,7 @@ export function Inspector({
             </button>
           )}
           {co?.org_id != null && (
-            <Link href={`/entity/${co.org_id}`} className="btn btn-sm">
+            <Link prefetch={false} href={`/entity/${co.org_id}`} className="btn btn-sm">
               Full record
             </Link>
           )}
@@ -435,7 +435,7 @@ export function Inspector({
               Constellation
             </button>
             {ag?.org_id != null && (
-              <Link href={`/entity/${ag.org_id}`} className="btn btn-sm">
+              <Link prefetch={false} href={`/entity/${ag.org_id}`} className="btn btn-sm">
                 Full record
               </Link>
             )}

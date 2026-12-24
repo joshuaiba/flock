@@ -52,7 +52,7 @@ export function MoneyBar({ segments, label }: { segments: MoneySegment[]; label:
           };
           const inside = s.share >= LABEL_FROM && <span aria-hidden="true">{Math.round(s.share * 100)}%</span>;
           return s.href ? (
-            <Link key={s.key} href={s.href} scroll={false} aria-label={`${text}. ${s.action ?? ""}`.trim()} {...props}>
+            <Link prefetch={false} key={s.key} href={s.href} scroll={false} aria-label={`${text}. ${s.action ?? ""}`.trim()} {...props}>
               {inside}
             </Link>
           ) : (

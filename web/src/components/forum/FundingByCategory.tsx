@@ -1,7 +1,7 @@
 import { SeriesChart } from "@/components/SeriesChart";
 import { Delta, NoRows, Panel } from "@/components/Signals";
-import { serverGet } from "@/lib/api";
 import { day, money } from "@/lib/format";
+import { serverGet } from "@/lib/server";
 import {
   bucketLabels,
   pct,
@@ -12,7 +12,7 @@ import {
   type CategorySeriesRow,
 } from "@/lib/signals";
 import { tagLabel } from "@/lib/tags";
-import { Down, type PanelProps } from "./shared";
+import { type PanelProps } from "./shared";
 
 /** The reading with a category chosen: that category's dollars and how they
  *  moved, so the sentence is about what the filter picked. */
@@ -51,12 +51,6 @@ export async function FundingByCategory({ days, tag, className = "" }: PanelProp
   // Per-category by nature, so the endpoint takes no category filter: every
   // category is drawn and the chosen one is marked.
   const d = await serverGet<CategorySeries>(signalPath("categories/series", { window: days }));
-  if (!d)
-    return (
-      <Panel title="Funding by category" className={className}>
-        <Down />
-      </Panel>
-    );
   // Categories with nothing in either period would be flat lines at zero.
   const items = d.items.filter((c) => c.amount > 0 || c.prev_amount > 0);
   if (items.length === 0)

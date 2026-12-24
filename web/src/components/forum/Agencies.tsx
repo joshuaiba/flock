@@ -1,9 +1,9 @@
 import { NoRows, OrgLink, Panel } from "@/components/Signals";
-import { serverGet } from "@/lib/api";
 import { money, plural } from "@/lib/format";
+import { serverGet } from "@/lib/server";
 import { mixText, period, signalPath, type AgencyRow, type Page } from "@/lib/signals";
 import { tagPhrase } from "@/lib/tags";
-import { Down, type PanelProps } from "./shared";
+import { type PanelProps } from "./shared";
 
 const LIMIT = 8;
 
@@ -31,12 +31,6 @@ function reading(items: AgencyRow[], total: number, when: string, tag: string | 
  *  is told in words, not in colors. */
 export async function Agencies({ days, tag, className = "" }: PanelProps) {
   const d = await serverGet<Page<AgencyRow>>(signalPath("agencies", { window: days, tag, limit: LIMIT }));
-  if (!d)
-    return (
-      <Panel title="Agencies" className={className}>
-        <Down />
-      </Panel>
-    );
   if (d.items.length === 0)
     return (
       <Panel title="Agencies" className={className}>

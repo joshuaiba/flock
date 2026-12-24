@@ -1,19 +1,25 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { Suspense } from "react";
+import { notFound } from "next/navigation";
 import { Art } from "@/components/Art";
-import { Empty } from "@/components/Empty";
 import { Footer } from "@/components/Footer";
-import { serverGet, type Digest, type RecentItem } from "@/lib/api";
+import type { Digest, RecentItem } from "@/lib/api";
 import { day, money, plural, truncate } from "@/lib/format";
+import { serverGet } from "@/lib/server";
 import { tagPhrase } from "@/lib/tags";
-import "./feed.css";
+import "../feed.css";
 
-export const metadata: Metadata = { title: "Field report" };
+export const metadata: Metadata = { title: "Field report", alternates: { canonical: "/feed" } };
+
+// Drawn once, on the first visit after a deploy, then served from the CDN until
+// the next nightly load (see src/lib/rewrites.ts and src/lib/server.ts).
+export const dynamic = "force-static";
+export const revalidate = 86400;
+export const generateStaticParams = () => [];
 
 function Entity({ id, name }: { id: number | null; name: string | null }) {
   if (!name) return <>an unnamed recipient</>;
-  return id ? <Link href={`/entity/${id}`}>{name}</Link> : <>{name}</>;
+  return id ? <Link prefetch={false} href={`/entity/${id}`}>{name}</Link> : <>{name}</>;
 }
 
 function list(items: React.ReactNode[]): React.ReactNode {
@@ -30,10 +36,6 @@ async function Report() {
     serverGet<Digest>("digest"),
     serverGet<RecentItem[]>("recent?limit=60"),
   ]);
-  if (!d)
-    return (
-      <Empty title="No report this week">The data service is not answering, so there is nothing to write home about.</Empty>
-    );
 
   // The report is a short run of paragraphs, written from the week's records.
   // The week is the newest seven days on record, `week_of` to `through`, and
@@ -115,11 +117,11 @@ async function Report() {
         <p className="mt-2 text-muted">
           Written from the newest week on record, {day(d.week_of, true)} to {day(d.through)}. The same figures, by
           quarter:{" "}
-          <Link href="/forum" className="ui-link">
+          <Link prefetch={false} href="/forum" className="ui-link">
             the Forum
           </Link>
           {" · "}
-          <Link href="/about/numbers" className="ui-link">
+          <Link prefetch={false} href="/about/numbers" className="ui-link">
             How these are counted
           </Link>
         </p>
@@ -131,7 +133,7 @@ async function Report() {
         <p className="reading mt-8 italic text-muted">Flock, from the lake</p>
       </article>
 
-      {recent && recent.length > 0 && (
+      {recent.length > 0 && (
         <section className="mt-14 border-t border-line pt-10">
           <h2 className="panel-title">The newest on record</h2>
           <p className="lede mt-1.5">
@@ -182,16 +184,15 @@ async function Report() {
   );
 }
 
-export default function FeedPage() {
+export default async function FeedPage({ params }: { params: Promise<{ edition: string }> }) {
+  if ((await params).edition !== "latest") notFound();
   return (
     <>
       {/* The page's one engraving: the vine, in the left margin when the
           window is wide enough to have one. */}
       <Art name="margins/vine" sizes="360px" opacity={0.3} className="feed-vine" />
       <main className="mx-auto max-w-[41.75rem] px-4 pt-28 sm:px-6 sm:pt-36">
-        <Suspense fallback={<div className="h-[70vh]" />}>
-          <Report />
-        </Suspense>
+        <Report />
       </main>
       <Footer width="reading" />
     </>

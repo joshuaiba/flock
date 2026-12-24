@@ -1,6 +1,6 @@
 import Link from "next/link";
-import { serverGet } from "@/lib/api";
 import { day, money, plural } from "@/lib/format";
+import { serverFind } from "@/lib/server";
 import { period, periodLabel, priorLabel, signalPath, STAGE_LABEL, type OrgSignals } from "@/lib/signals";
 import { tagLabel } from "@/lib/tags";
 import { AsOf, Delta, RankChange, StageTrack } from "./Signals";
@@ -32,7 +32,7 @@ const BIG = "figure mt-2 !text-[2rem]";
 const SMALL = "mt-1.5 text-muted";
 
 /** The frame is the page's own wrapper, passed in so this block can leave the
- *  page without a trace: it renders nothing when the API is down or the
+ *  page without a trace: it renders nothing when the
  *  organization has no awards. */
 export async function EntitySignals({
   id,
@@ -41,7 +41,7 @@ export async function EntitySignals({
   id: number;
   Frame: React.ComponentType<{ children: React.ReactNode }>;
 }) {
-  const s = await serverGet<OrgSignals>(signalPath(`orgs/${id}`, {}));
+  const s = await serverFind<OrgSignals>(signalPath(`orgs/${id}`, {}));
   if (!s || !s.last_award_day) return null;
 
   const company = s.org.kind === "company";
@@ -99,7 +99,7 @@ export async function EntitySignals({
               {s.category && s.category_rank != null && (
                 <p className="text-muted">
                   <span className="text-ink">{ordinal(s.category_rank)}</span> in{" "}
-                  <Link href={`/forum/leaderboards?tag=${encodeURIComponent(s.category)}`}>{tagLabel(s.category)}</Link>{" "}
+                  <Link prefetch={false} href={`/forum/leaderboards?tag=${encodeURIComponent(s.category)}`}>{tagLabel(s.category)}</Link>{" "}
                   {compared && <RankChange rank={s.category_rank} prev={s.category_prev_rank} />}
                 </p>
               )}
@@ -136,28 +136,10 @@ export async function EntitySignals({
 
       <div className="mt-3 flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1">
         <AsOf env={s} />
-        <Link href="/about/numbers" className="ui-link">
+        <Link prefetch={false} href="/about/numbers" className="ui-link">
           How these are counted
         </Link>
       </div>
     </Frame>
-  );
-}
-
-/** The same row as quiet blocks while the readings load. */
-export function EntitySignalsSkeleton({ company }: { company: boolean }) {
-  return (
-    <div aria-busy="true">
-      <span className="sr-only">Loading signals</span>
-      <div className={`forum-kpis ${company ? "" : "forum-kpis-3"}`} aria-hidden="true">
-        {Array.from({ length: company ? 4 : 3 }, (_, i) => (
-          <div key={i} className="forum-kpi">
-            <span className="skeleton h-3 w-28" />
-            <span className="skeleton mt-3 h-8 w-24" />
-            <span className="skeleton mt-3 h-3.5 w-40 max-w-full" />
-          </div>
-        ))}
-      </div>
-    </div>
   );
 }

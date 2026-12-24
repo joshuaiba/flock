@@ -1,9 +1,9 @@
 import { NoRows, OrgLink, Panel, StageTrack } from "@/components/Signals";
-import { serverGet } from "@/lib/api";
 import { day, money, plural } from "@/lib/format";
+import { serverGet } from "@/lib/server";
 import { period, signalPath, STAGE_LABEL, type Page, type TransitionRow } from "@/lib/signals";
 import { tagPhrase } from "@/lib/tags";
-import { Down, type PanelProps } from "./shared";
+import { type PanelProps } from "./shared";
 
 const LIMIT = 8;
 
@@ -21,12 +21,6 @@ export async function ReachedProduction({ days, tag, className = "" }: PanelProp
   const d = await serverGet<Page<TransitionRow>>(
     signalPath("transitions", { stage: "production", entries: true, window: days, tag, limit: LIMIT }),
   );
-  if (!d)
-    return (
-      <Panel title="Reached production" className={className}>
-        <Down />
-      </Panel>
-    );
   const some = d.items.length > 0;
   return (
     <Panel

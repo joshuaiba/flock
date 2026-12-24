@@ -129,7 +129,7 @@ export function StarHero({ data }: { data: Flows }) {
       text: (
         <>
           The copper arcs are the newest awards on record, through {day(w.latest_data_date, true)}. Hover one to read
-          it, and click it to open the contract. <Link href="/graph">Open the graph</Link> to follow any of them
+          it, and click it to open the contract. <Link prefetch={false} href="/graph">Open the graph</Link> to follow any of them
           further.
         </>
       ),
@@ -286,6 +286,7 @@ export function StarHero({ data }: { data: Flows }) {
                     );
                     return (
                       <Link
+                        prefetch={false}
                         key={a.key}
                         href={`/graph?view=constellation&focus=${encodeURIComponent(a.target)}`}
                         tabIndex={-1}
@@ -343,6 +344,7 @@ export function StarHero({ data }: { data: Flows }) {
                 <g>
                   {chart.stars.map((s) => (
                     <Link
+                      prefetch={false}
                       key={s.id}
                       href={`/graph?view=constellation&focus=${encodeURIComponent(s.id)}`}
                       tabIndex={s.rank < 4 ? 0 : -1}
@@ -388,6 +390,7 @@ export function StarHero({ data }: { data: Flows }) {
                 <g>
                   {chart.agencies.map((a, i) => (
                     <Link
+                      prefetch={false}
                       key={a.id}
                       href={`/graph?view=flow&focus=${encodeURIComponent(a.id)}`}
                       aria-label={`${who.get(a.id)?.full ?? a.label}: paid ${moneyRound(a.dollars)}, ${pct(a.dollars, model.total)} of dollars. Opens the flow with it selected.`}
@@ -533,7 +536,7 @@ export function StarHero({ data }: { data: Flows }) {
               </svg>
               {touring ? "End the tour" : "Play the narrated tour"}
             </button>
-            <Link href="/graph" className="ld-btn">
+            <Link prefetch={false} href="/graph" className="ld-btn">
               Open the graph
             </Link>
           </p>
@@ -541,7 +544,7 @@ export function StarHero({ data }: { data: Flows }) {
             <div>
               <dt>Entities</dt>
               <dd>
-                <Link href="/graph" title="Counted from the window's award records: open them in the graph">
+                <Link prefetch={false} href="/graph" title="Counted from the window's award records: open them in the graph">
                   {entities.toLocaleString("en-US")}
                 </Link>
               </dd>
@@ -549,7 +552,7 @@ export function StarHero({ data }: { data: Flows }) {
             <div>
               <dt>Missions</dt>
               <dd>
-                <Link href="/graph" title="Counted from the window's award records: open them in the graph">
+                <Link prefetch={false} href="/graph" title="Counted from the window's award records: open them in the graph">
                   {model.missions.size}
                 </Link>
               </dd>
@@ -557,7 +560,7 @@ export function StarHero({ data }: { data: Flows }) {
             <div>
               <dt>Paying agencies</dt>
               <dd>
-                <Link href="/graph" title="Counted from the window's award records: open them in the graph">
+                <Link prefetch={false} href="/graph" title="Counted from the window's award records: open them in the graph">
                   {model.agencies.size}
                 </Link>
               </dd>

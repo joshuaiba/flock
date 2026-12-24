@@ -14,7 +14,7 @@ import {
 import "./forum/forum.css";
 
 // Shared pieces of the Forum, the leaderboards and the entity page's signals.
-// All of them render on the server; nothing here needs the browser.
+// Nothing here needs the browser, so they render on either side.
 
 /** One section of a dashboard: a plain serif title, one sentence under it,
  *  the content, and below the content the small print (what is counted and
@@ -49,7 +49,7 @@ export function Panel({
       <header className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1">
         <h2 className="panel-title">{title}</h2>
         {more && (
-          <Link href={more.href} className="ui-link">
+          <Link prefetch={false} href={more.href} className="ui-link">
             {more.label}
           </Link>
         )}
@@ -181,7 +181,7 @@ export function OrgLink({
 }) {
   return (
     <span className={`org-link name inline-flex min-w-0 items-center gap-2 ${className}`}>
-      <Link href={`/entity/${org.id}`} className="min-w-0 truncate">
+      <Link prefetch={false} href={`/entity/${org.id}`} className="min-w-0 truncate">
         {org.name}
       </Link>
       {graph && <GraphLink id={org.id} name={org.name} />}
@@ -193,6 +193,7 @@ export function OrgLink({
 export function GraphLink({ id, name, label = false }: { id: number; name: string; label?: boolean }) {
   return (
     <Link
+      prefetch={false}
       href={`/graph?focus=${encodeURIComponent(`org:${id}`)}`}
       className={label ? "ui-link" : "org-graph shrink-0 text-muted no-underline hover:text-ink"}
       aria-label={`Show ${name} in the graph`}
@@ -282,18 +283,6 @@ export function SkeletonRows({ rows = 6, className = "" }: { rows?: number; clas
         </div>
       ))}
     </div>
-  );
-}
-
-/** A section-shaped placeholder while a signal loads. */
-export function PanelSkeleton({ title, rows = 6, className = "" }: { title: string; rows?: number; className?: string }) {
-  return (
-    <section className={className} aria-busy="true">
-      <h2 className="panel-title">{title}</h2>
-      <span className="sr-only">Loading</span>
-      <span className="skeleton mt-3 h-3.5 w-full max-w-md" aria-hidden="true" />
-      <SkeletonRows rows={rows} className="mt-5" />
-    </section>
   );
 }
 

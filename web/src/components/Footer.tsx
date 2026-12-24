@@ -39,17 +39,17 @@ export function Footer({
       <div className={`site-footer-row mx-auto px-4 sm:px-6 ${reading ? "max-w-[41.75rem]" : "max-w-[71.75rem]"}`}>
         <div className="site-footer-line">
           <p>
-            <Link href="/">flock</Link>
+            <Link prefetch={false} href="/">flock</Link>
             {!reading && (
               <>
                 {" · "}
-                <Link href="/forum">Forum</Link>
+                <Link prefetch={false} href="/forum">Forum</Link>
                 {" · "}
-                <Link href="/graph">Graph</Link>
+                <Link prefetch={false} href="/graph">Graph</Link>
                 {" · "}
-                <Link href="/feed">Field Report</Link>
+                <Link prefetch={false} href="/feed">Field Report</Link>
                 {" · "}
-                <Link href="/about/numbers">How the numbers are counted</Link>
+                <Link prefetch={false} href="/about/numbers">How the numbers are counted</Link>
               </>
             )}
           </p>

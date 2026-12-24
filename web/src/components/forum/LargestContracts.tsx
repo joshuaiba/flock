@@ -1,9 +1,10 @@
 import Link from "next/link";
 import { NoRows, OrgLink, Panel } from "@/components/Signals";
-import { serverGet, type Vehicle } from "@/lib/api";
+import type { Vehicle } from "@/lib/api";
 import { day, money, moneyRound, plural, spell } from "@/lib/format";
+import { serverGet } from "@/lib/server";
 import { tagPhrase } from "@/lib/tags";
-import { Down, Scroll, type PanelProps } from "./shared";
+import { Scroll, type PanelProps } from "./shared";
 
 const LIMIT = 10;
 
@@ -39,12 +40,6 @@ export async function LargestContracts({ tag, className = "" }: PanelProps) {
   const q = new URLSearchParams({ limit: String(LIMIT) });
   if (tag) q.set("tag", tag);
   const items = await serverGet<Vehicle[]>(`vehicles?${q}`);
-  if (!items)
-    return (
-      <Panel title="Largest contracts" className={className}>
-        <Down />
-      </Panel>
-    );
   return (
     <Panel
       title="Largest contracts"
@@ -124,6 +119,7 @@ export async function LargestContracts({ tag, className = "" }: PanelProps) {
                     <td className="hidden max-w-0 md:table-cell md:w-[24%]">
                       {v.agency_id ? (
                         <Link
+                          prefetch={false}
                           href={`/entity/${v.agency_id}`}
                           className="block truncate font-medium no-underline hover:underline"
                         >

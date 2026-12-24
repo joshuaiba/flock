@@ -36,8 +36,8 @@ export type Ctx<P> = {
   view: View;
   /** the order the rows are really in; null when it matches no column on screen */
   active: Sort | null;
-  /** the size of the whole record, when the API gave it (see Ledger.tsx) */
-  record: Definitions | null;
+  /** the size of the whole record */
+  record: Definitions;
 };
 
 export type Column<R, P> = {
@@ -152,7 +152,7 @@ const STAGE_ORDER: StageKey[] = ["solicitation", "phase_1", "phase_2", "producti
 
 // ------------------------------------------------------------ top recipients
 
-export const RECIPIENTS: Board<FundingRow, FundingPage> = {
+const RECIPIENTS: Board<FundingRow, FundingPage> = {
   tab: "recipients",
   title: "Top recipients",
   path: (view, sort) => signalPath("funding", { by: "company", ...params(view, sort) }),
@@ -207,7 +207,7 @@ export const RECIPIENTS: Board<FundingRow, FundingPage> = {
 
 // ------------------------------------------------------------ fastest rising
 
-export const RISING: Board<FundingRow, FundingPage> = {
+const RISING: Board<FundingRow, FundingPage> = {
   tab: "rising",
   title: "Fastest rising",
   needsPrior: true,
@@ -279,7 +279,7 @@ export const RISING: Board<FundingRow, FundingPage> = {
 
 // ------------------------------------------------------------ new entrants
 
-export const ENTRANTS: Board<EntrantRow, Page<EntrantRow>> = {
+const ENTRANTS: Board<EntrantRow, Page<EntrantRow>> = {
   tab: "entrants",
   title: "New entrants",
   path: (view, sort) => signalPath("new-entrants", params(view, sort)),
@@ -334,7 +334,7 @@ export const ENTRANTS: Board<EntrantRow, Page<EntrantRow>> = {
 
 // ------------------------------------------------------------ most transitions
 
-export const TRANSITIONS: Board<TransitionCompanyRow, Page<TransitionCompanyRow>> = {
+const TRANSITIONS: Board<TransitionCompanyRow, Page<TransitionCompanyRow>> = {
   tab: "transitions",
   title: "Most transitions",
   path: (view, sort) => signalPath("transitions/companies", params(view, sort)),
@@ -415,7 +415,7 @@ function mix(r: AgencyRow, filtered: boolean): string {
     .join(", ");
 }
 
-export const AGENCIES: Board<AgencyRow, Page<AgencyRow>> = {
+const AGENCIES: Board<AgencyRow, Page<AgencyRow>> = {
   tab: "agencies",
   title: "Top agencies",
   path: (view, sort) => signalPath("agencies", params(view, sort)),
@@ -428,7 +428,7 @@ export const AGENCIES: Board<AgencyRow, Page<AgencyRow>> = {
       {page.tag
         ? "The mix names each agency's largest categories in the window, across all of its awards."
         : "The mix is each category's share of the agency's categorized dollars; an award in two categories counts in both."}
-      {record?.opportunities === 0 && <> No solicitation source is loaded yet, so postings cannot be counted.</>}
+      {record.opportunities === 0 && <> No solicitation source is loaded yet, so postings cannot be counted.</>}
     </>
   ),
   empty: {
@@ -461,7 +461,7 @@ export const AGENCIES: Board<AgencyRow, Page<AgencyRow>> = {
       value: (r) => r.posted,
       num: true,
       // With no solicitation source loaded a zero would read as "none posted".
-      cell: (r, { record }) => (record?.opportunities === 0 ? <Dash /> : r.posted),
+      cell: (r, { record }) => (record.opportunities === 0 ? <Dash /> : r.posted),
     },
     {
       key: "mix",
@@ -474,7 +474,7 @@ export const AGENCIES: Board<AgencyRow, Page<AgencyRow>> = {
 
 // ------------------------------------------------------------ rising topics
 
-export const TOPICS: Board<TopicRow, TopicPage> = {
+const TOPICS: Board<TopicRow, TopicPage> = {
   tab: "topics",
   title: "Rising topics",
   path: (view, sort) => signalPath("topics", params(view, sort, false)),
@@ -488,7 +488,7 @@ export const TOPICS: Board<TopicRow, TopicPage> = {
       Solicitations posted per category in {period(page)}
       {page.coverage.prior_complete && <> against {priorLabel(page.window_days)}</>}. Solicitations come before money,
       so this is the leading indicator.
-      {page.coverage.prior_complete && record && (
+      {page.coverage.prior_complete && (
         <> A percentage is given only when the prior period had at least {record.min_topic_baseline}.</>
       )}
     </>
@@ -497,7 +497,7 @@ export const TOPICS: Board<TopicRow, TopicPage> = {
     title: "No solicitations on record",
     text: ({ page, record }) =>
       `Categories would be ranked here by the solicitations posted in ${period(page)}.` +
-      (record?.opportunities === 0 ? " No solicitation source is loaded yet." : ""),
+      (record.opportunities === 0 ? " No solicitation source is loaded yet." : ""),
   },
   // The API orders categories by their slug, and the page shows their names
   // ("gps-denied-nav" is "Navigation without GPS"). There are few enough
@@ -518,8 +518,9 @@ export const TOPICS: Board<TopicRow, TopicPage> = {
       // family's medallion as a small icon.
       cell: (r, { view, record }) => (
         <span className="name inline-flex items-center gap-2.5">
-          <MedallionImg name={medallionForFamily(familyOfTag(record?.families, r.category))} size={22} />
+          <MedallionImg name={medallionForFamily(familyOfTag(record.families, r.category))} size={22} />
           <Link
+            prefetch={false}
             href={viewHref(view, { tab: "recipients", tag: r.category, sort: "amount", order: "desc", page: 1 })}
             title={`Top recipients in ${tagPhrase(r.category)}`}
           >
@@ -565,4 +566,15 @@ export const TOPICS: Board<TopicRow, TopicPage> = {
       cell: (r) => <Awarded v={r.amount} />,
     },
   ],
+};
+
+/** Every board, by its tab. Each has its own row type; whoever looks one up by
+ *  a tab name only passes the board and its rows along together. */
+export const BOARDS: Record<TabKey, Board<any, any>> = {
+  recipients: RECIPIENTS,
+  rising: RISING,
+  entrants: ENTRANTS,
+  transitions: TRANSITIONS,
+  agencies: AGENCIES,
+  topics: TOPICS,
 };

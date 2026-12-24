@@ -2,7 +2,7 @@
 
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useRef } from "react";
-import { clientGet, type RecentItem } from "@/lib/api";
+import type { RecentItem } from "@/lib/api";
 import { day, money } from "@/lib/format";
 import {
   drawSwallow,
@@ -172,6 +172,20 @@ function label(item: RecentItem): string {
   const who = item.org_name ?? item.agency_name ?? "Unknown";
   if (item.kind === "award") return `${who} · ${money(item.amount)} · ${day(item.day, true)}`;
   return `${who} · open solicitation · ${day(item.day, true)}`;
+}
+
+// The awards and solicitations the birds stand for come with the landing page
+// (FlockItems below); the canvas lives in the layout, outside any page.
+let given: RecentItem[] | null = null;
+let onGiven: () => void = () => {};
+
+/** Placed on the landing page: hands its records to the flock. */
+export function FlockItems({ items }: { items: RecentItem[] }) {
+  useEffect(() => {
+    given = items;
+    onGiven();
+  }, [items]);
+  return null;
 }
 
 export function Flock() {
@@ -872,20 +886,17 @@ export function Flock() {
 
     loadTone();
 
-    const ac = new AbortController();
-    clientGet<RecentItem[]>(`recent?limit=${COUNT}`, ac.signal)
-      .then((items) => {
-        itemsRef.current = items;
-        kick.current();
-      })
-      .catch(() => {
-        /* no data service: the page still works without the flock */
-      });
+    onGiven = () => {
+      if (!given) return;
+      itemsRef.current = given;
+      kick.current();
+    };
+    onGiven();
 
     return () => {
       alive = false;
       clearTimeout(resettle);
-      ac.abort();
+      onGiven = () => {};
       io?.disconnect();
       cancelAnimationFrame(raf);
       cancelAnimationFrame(scrollTick);

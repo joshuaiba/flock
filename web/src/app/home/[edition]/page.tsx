@@ -1,20 +1,26 @@
+import type { Metadata } from "next";
 import Link from "next/link";
-import { Suspense } from "react";
+import { notFound } from "next/navigation";
 import { Art } from "@/components/Art";
 import { Footer } from "@/components/Footer";
+import { FlockItems } from "@/components/Flock";
 import { Hero } from "@/components/Hero";
 import { Report, ThreeWays } from "@/components/landing/Sections";
 import { StarHero } from "@/components/landing/StarHero";
-import { serverGet, type Summary } from "@/lib/api";
+import type { RecentItem } from "@/lib/api";
 import { FRIEZE_CAPTION, FRIEZE_CREDIT } from "@/lib/art";
 import { day } from "@/lib/format";
 import { buildModel, headline, names, type Flows } from "@/lib/flows";
+import { getRecord, serverGet } from "@/lib/server";
 import "@/components/landing/landing.css";
 
-async function FooterWithData() {
-  const s = await serverGet<Summary>("summary");
-  return <Footer terrace sources sample={s?.sample} />;
-}
+export const metadata: Metadata = { alternates: { canonical: "/" } };
+
+// Drawn once, on the first visit after a deploy, then served from the CDN until
+// the next nightly load (see src/lib/rewrites.ts and src/lib/server.ts).
+export const dynamic = "force-static";
+export const revalidate = 86400;
+export const generateStaticParams = () => [];
 
 /** The hero's words, on the lake: what the window's awards say, and the two
  *  ways on. The flock passes behind them. */
@@ -30,7 +36,7 @@ function HeroWords({ data }: { data: Flows | null }) {
       {head?.leaders && <p className="ld-lede">{head.leaders}</p>}
       <p className="ld-body">Flock follows the money on the frontier of autonomy, from solicitation to production.</p>
       <p className="ld-actions">
-        <Link href="/graph" className="ld-btn ld-btn-primary">
+        <Link prefetch={false} href="/graph" className="ld-btn ld-btn-primary">
           Open the graph
         </Link>
         {data ? (
@@ -38,7 +44,7 @@ function HeroWords({ data }: { data: Flows | null }) {
             See the chart
           </a>
         ) : (
-          <Link href="/forum" className="ld-btn">
+          <Link prefetch={false} href="/forum" className="ld-btn">
             Open the Forum
           </Link>
         )}
@@ -50,12 +56,15 @@ function HeroWords({ data }: { data: Flows | null }) {
 /** The top of the page, from the same answer the graph is drawn from: the
  *  default window (the first one with an award in it), so the headline, the
  *  chart, the feed and the lists below all describe the same days. First the
- *  lake, the flock and the headline; then the star chart. Without the API
- *  there is only the lake and the site's own line. */
-async function Top() {
-  const got = await serverGet<Flows>("flows");
-  const data = got && got.awards.length ? got : null;
-  if (!data) return <Fallback />;
+ *  lake, the flock and the headline; then the star chart. With no award on
+ *  record there is only the lake and the site's own line. */
+function Top({ data }: { data: Flows }) {
+  if (!data.awards.length)
+    return (
+      <Hero>
+        <HeroWords data={null} />
+      </Hero>
+    );
   return (
     <>
       <Hero>
@@ -79,14 +88,6 @@ async function Top() {
   );
 }
 
-function Fallback() {
-  return (
-    <Hero>
-      <HeroWords data={null} />
-    </Hero>
-  );
-}
-
 // The three things Flock follows, in the order the money moves. The titles
 // carry the structure; the columns are set apart by hairlines and nothing else.
 const ABOUT = [
@@ -104,13 +105,18 @@ const ABOUT = [
   },
 ];
 
-export default function Home() {
+export default async function Home({ params }: { params: Promise<{ edition: string }> }) {
+  if ((await params).edition !== "latest") notFound();
+  const [data, birds, record] = await Promise.all([
+    serverGet<Flows>("flows"),
+    serverGet<RecentItem[]>("recent?limit=60"),
+    getRecord(),
+  ]);
   return (
     <>
+      <FlockItems items={birds} />
       {/* The lake and the headline, the star chart, the feed, three ways in, who leads. */}
-      <Suspense fallback={<Fallback />}>
-        <Top />
-      </Suspense>
+      <Top data={data} />
 
       <section id="about" className="relative scroll-mt-16">
         {/* The page's one picture: the Pergamon Altar's frieze as a ghost in the
@@ -158,9 +164,7 @@ export default function Home() {
         </div>
       </section>
 
-      <Suspense fallback={<Footer terrace sources />}>
-        <FooterWithData />
-      </Suspense>
+      <Footer terrace sources sample={record.sample} />
     </>
   );
 }

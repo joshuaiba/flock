@@ -1,9 +1,9 @@
 import { NoRows, OrgLink, Panel, signedPct } from "@/components/Signals";
-import { serverGet } from "@/lib/api";
 import { money, plural } from "@/lib/format";
+import { serverGet } from "@/lib/server";
 import { pct, period, priorLabel, signalPath, type FundingPage } from "@/lib/signals";
 import { tagLabel, tagPhrase } from "@/lib/tags";
-import { carry, Down, Scroll, signedMoney, type PanelProps } from "./shared";
+import { carry, Scroll, signedMoney, type PanelProps } from "./shared";
 
 /** The panel's one-line reading: who grew the fastest, and how many are rising. */
 function reading(d: FundingPage, days: number): string | undefined {
@@ -25,12 +25,6 @@ export async function Rising({ days, tag, className = "" }: PanelProps) {
     signalPath("momentum", { by: "company", sort: "pct", direction: "rising", window: days, tag, limit: 10 }),
   );
   const more = { href: carry("/forum/leaderboards", days, tag, { tab: "rising" }), label: "Full leaderboard" };
-  if (!d)
-    return (
-      <Panel title="Rising" className={className}>
-        <Down />
-      </Panel>
-    );
 
   // Growth needs a full prior period. When the record starts too late for one,
   // any percentage would compare a whole window with part of one.
