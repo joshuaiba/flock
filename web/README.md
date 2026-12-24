@@ -38,6 +38,7 @@ The Next.js site. See "Web UI" in the repository README for how to run it.
 - `src/components/SignalFilters.tsx` the window and category controls, kept in the URL (`?window=&tag=`)
 - `src/components/SeriesChart.tsx` one series as a thin line in the text color, used as a sparkline
 - `src/components/forum/` the Forum's panels and the data they load; `MoneyByFamily.tsx` and `MoneyBar.tsx` are "Where the money went", `ForumGutters.tsx` the engraved figures in the margins
+- `src/components/forum/JustAnnounced.tsx` contracts announced but not on USAspending yet, on the Forum and on company pages; `src/lib/announced.ts` how their values are worded. They are in no total, and never in the accent color, which means dollars awarded
 - `src/components/leaderboards/` the leaderboards: the tabs, each board's columns, the ledger table, the URL state (`view.ts`), and the request for the rows (`answer.ts`), which the server makes for the usual order and the browser (`Leaderboards.tsx`) for any other sort or page
 - `src/components/EntitySignals.tsx` the signals row on the entity page: 90-day dollars, rank, stage reached, time since the last award
 - `src/components/FlightPath.tsx` the entity page's path to production: one line, four stages, the time between them
@@ -60,6 +61,8 @@ after that the CDN serves it without running a function.
   after a deploy draws it.
 - `serverGet` throws when the API fails, so a page without its data is never
   stored: the last good copy stays up, or the visitor sees `error.tsx`.
+- `serverTry` is for a panel the page can do without (the announced contracts):
+  if it fails, the page is drawn without it and kept for fifteen minutes only.
 - A page is kept until the next nightly load should be in (10:00 UTC). If that
   load is late, it is redrawn every hour or so until it arrives. A copy older
   than two days is redrawn before it is served (`expireTime`).

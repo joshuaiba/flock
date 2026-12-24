@@ -45,11 +45,12 @@ async function Report() {
   const week = `the week to ${day(d.through, true)}`;
   const lines: React.ReactNode[] = [];
   if (d.awards === 0) {
-    lines.push(<>A quiet week. No autonomy awards landed between {day(d.week_of, true)} and {day(d.through, true)}.</>);
+    lines.push(<>A quiet week. No autonomy award was signed or paid between {day(d.week_of, true)} and {day(d.through, true)}.</>);
   } else {
     lines.push(
       <>
-        {plural(d.awards, "award")} landed in {week}, worth <span className="money">{money(d.amount)}</span>.
+        {plural(d.awards, "award")} {d.awards === 1 ? "was" : "were"} signed or paid in {week}, for{" "}
+        <span className="money">{money(d.amount)}</span>.
         {d.prev_awards > 0 && <> The week before it was {plural(d.prev_awards, "award")} and {money(d.prev_amount)}.</>}
       </>,
     );
@@ -92,7 +93,8 @@ async function Report() {
   if (d.opened.length)
     lines.push(
       <>
-        {plural(d.opened.length, "new solicitation")} opened that week. Among them: {truncate(d.opened[0].title, 80)}
+        {plural(d.opened.length, "new solicitation")} opened in the week to{" "}
+        {day(d.solicitations_through, true)}. Among them: {truncate(d.opened[0].title, 80)}
         {d.opened[0].agency_name && (
           <>
             , from <Entity id={d.opened[0].agency_id} name={d.opened[0].agency_name} />

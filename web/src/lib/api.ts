@@ -77,6 +77,35 @@ export type Vehicle = {
   tags: string[];
 };
 
+/** A contract that has been announced and is not on USAspending yet
+ *  (GET /api/announced). Its value is a ceiling or a face value, not dollars
+ *  obligated: it is counted in no total and must not be added to one. */
+export type Announced = {
+  id: number;
+  announced_on: string;
+  awarded_on: string | null;
+  /** null only when `value_type` is "unstated" */
+  value: number | null;
+  value_type: "contract_value" | "ceiling" | "modification" | "option" | "obligated" | "unstated";
+  agency_name: string;
+  agency_display_name: string;
+  description: string;
+  contract_number: string | null;
+  is_modification: boolean;
+  is_autonomy: boolean;
+  /** several companies won it together: the value is all of theirs */
+  shared: boolean;
+  /** as the announcement names them; `org_id` is null for one we do not hold */
+  companies: { name: string; display_name: string; org_id: number | null }[];
+  org_ids: number[];
+  evidence: string;
+  title: string | null;
+  url: string;
+  publisher: string;
+  also_reported: string[];
+  award_id: number | null;
+};
+
 export type Org = {
   id: number;
   name: string;
@@ -109,6 +138,8 @@ export type Org = {
 export type Digest = {
   week_of: string;
   through: string;
+  /** the last day of the seven `opened` covers: solicitations are published at once */
+  solicitations_through: string;
   awards: number;
   amount: number;
   prev_awards: number;

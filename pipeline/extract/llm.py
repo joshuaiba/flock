@@ -30,7 +30,12 @@ from typing import Any
 
 from pydantic import BaseModel
 from pydantic_ai import Agent, NativeOutput, RunContext
-from pydantic_ai.exceptions import AgentRunError, ModelHTTPError, ModelQuotaExceededError
+from pydantic_ai.exceptions import (
+    AgentRunError,
+    ModelConnectionError,
+    ModelHTTPError,
+    ModelQuotaExceededError,
+)
 from pydantic_ai.models import Model
 
 from pipeline.agents import budgets, run_log, settings
@@ -40,6 +45,9 @@ log = logging.getLogger(__name__)
 RETRY_STATUSES = {429, 500, 502, 503, 504}
 # Anthropic also answers 529 (overloaded_error) when the API as a whole is busy.
 ANTHROPIC_RETRY_STATUSES = RETRY_STATUSES | {529}
+# Seconds one request may take. The Google client has no limit of its own: when
+# the model was overloaded on 2026-12-24, a call without one hung for ten minutes.
+REQUEST_TIMEOUT = 90.0
 MAX_BACKOFF = 120.0  # seconds; also the longest server-requested delay we wait out
 
 # Anthropic prompt caching for an agent whose instructions are the same on every
@@ -119,8 +127,36 @@ def anthropic_exhausted(e: ModelHTTPError) -> str | None:
     return None
 
 
+def rejected_reason(e: ModelHTTPError) -> str | None:
+    """Why the provider refuses every call made this way, or None.
+
+    A key that is wrong, revoked or not allowed to use the model fails the same
+    way for every record, so a pass must stop at the first one: on 2026-12-23
+    the nightly made 368 calls with a rejected key. The shapes:
+
+    - 401 (both providers): the key is not valid. Anthropic says
+      "invalid x-api-key" (authentication_error).
+    - 403 (both): the key is valid but may not do this.
+    - 400 from Gemini with reason API_KEY_INVALID ("API key not valid").
+    - 404 (both): there is no such model, or none this key can see.
+    """
+    if e.status_code == 401:
+        return "API key rejected (HTTP 401)"
+    if e.status_code == 403:
+        return "API key not permitted (HTTP 403)"
+    if e.status_code == 400:
+        body = str(e.body)
+        if "API_KEY_INVALID" in body or "API key not valid" in body:
+            return "API key rejected (HTTP 400)"
+    if e.status_code == 404:
+        return "model not found (HTTP 404)"
+    return None
+
+
 def exhausted_reason(provider: str, e: ModelHTTPError) -> str | None:
     """Why `provider` cannot serve more calls for now, or None for an ordinary error."""
+    if reason := rejected_reason(e):
+        return reason
     if provider == "anthropic":
         return anthropic_exhausted(e)
     return "daily quota exhausted" if daily_quota_exhausted(e) else None
@@ -163,7 +199,15 @@ class Provider:
     raised at once and remembered. Every later call on this provider then
     fails immediately without a request (`exhausted` is true, and
     `exhausted_reason` says why), which lets callers stop the pass instead of
-    grinding through backoff for every remaining item.
+    grinding through backoff for every remaining item. A rejected key or an
+    unknown model (see rejected_reason) is treated the same way.
+
+    `fallback` is a second provider to carry on with when that happens. The
+    switch is made in place (`name` and `model` become the fallback's), so the
+    call that failed is made again at once and every later result is labeled
+    with the model that really produced it. `fell_back` then says what happened;
+    callers put it in their stats, because a pass that quietly moved to another
+    account is not something to find out from the bill.
     """
 
     name: str  # e.g. "anthropic:claude-haiku-5-5" or "gemini:gemini-3.8-flash"
@@ -171,6 +215,8 @@ class Provider:
     min_interval: float = 1.0
     http_attempts: int = 6
     sleep: Callable[[float], None] = time.sleep
+    fallback: Provider | None = None
+    fell_back: str | None = None
     # Usage of the runs that completed through this provider (a failed run's
     # tokens are only in agent_runs). For evals, which run without a database.
     requests: int = field(default=0, repr=False)
@@ -193,7 +239,15 @@ class Provider:
     def exhausted_reason(self) -> str | None:
         return self._exhausted_reason
 
+    def _use_fallback(self, reason: str) -> None:
+        other = self.fallback
+        self.fell_back = f"{self.name} unusable ({reason}); used {other.name} instead"
+        log.error("%s", self.fell_back)
+        self.name, self.model, self.fallback = other.name, other.model, other.fallback
+
     def call[T](self, fn: Callable[[], T]) -> T:
+        """`fn()`, paced and retried. `fn` must read `self.name` and
+        `self.model` when it runs, not before: they change on a fallback."""
         if self._exhausted is not None:
             raise self._exhausted
         for attempt in range(self.http_attempts):
@@ -203,8 +257,18 @@ class Provider:
             self._last = time.monotonic()
             try:
                 result = fn()
+            except ModelConnectionError as e:  # no answer in time, or no connection
+                if attempt == self.http_attempts - 1:
+                    raise
+                delay = retry_delay(attempt)
+                log.warning("%s: %s; retrying in %.1fs", self.name, type(e).__name__, delay)
+                self.sleep(delay)
+                continue
             except ModelHTTPError as e:
                 if reason := exhausted_reason(self.kind, e):
+                    if self.fallback is not None:
+                        self._use_fallback(reason)
+                        return self.call(fn)
                     log.error("%s is exhausted (%s); not retrying", self.name, reason)
                     self._exhausted, self._exhausted_reason = e, reason
                     raise
@@ -228,13 +292,33 @@ class Provider:
 
 def provider_for(name: str) -> Provider:
     """The Provider for a configured model name ("anthropic:claude-haiku-5-5",
-    or a bare Gemini name), paced by LLM_MIN_INTERVAL."""
+    or a bare Gemini name), paced by LLM_MIN_INTERVAL.
+
+    With LLM_FALLBACK on (the default) and an API key set for the other
+    provider, that provider's model stands by (settings.fallback_model). It is
+    used from the start when this one has no key at all."""
     s = settings.get_settings()
-    return Provider(
-        name=settings.model_label(name),
-        model=settings.build_model(name, s),
-        min_interval=s.llm_min_interval,
-    )
+
+    def build(model_name: str) -> Provider:
+        return Provider(
+            name=settings.model_label(model_name),
+            model=settings.build_model(model_name, s),
+            min_interval=s.llm_min_interval,
+        )
+
+    other = settings.fallback_model(name, s)
+    if other is None:
+        return build(name)
+    if not settings.has_key(name, s):
+        provider = build(other)
+        provider.fell_back = (
+            f"no API key for {settings.model_label(name)}; used {provider.name} instead"
+        )
+        log.error("%s", provider.fell_back)
+        return provider
+    provider = build(name)
+    provider.fallback = build(other)
+    return provider
 
 
 _provider: Provider | None = None
@@ -367,6 +451,7 @@ def run[T: BaseModel](
                 instructions=instructions,
                 retries={"output": max(0, max_attempts - 1)},
                 usage_limits=budgets.extraction_limits(),
+                model_settings={"timeout": REQUEST_TIMEOUT},
             )
         )
     except AgentRunError as e:  # invalid output after retries, budget exceeded, API error

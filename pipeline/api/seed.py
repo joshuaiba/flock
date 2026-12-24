@@ -18,8 +18,8 @@ import psycopg
 
 from pipeline import signals
 from pipeline.api.queries import taxonomy
-from pipeline.load.postgres import LoadStats, upsert_award, upsert_org
-from pipeline.models import AwardRecord, OrgRef
+from pipeline.load.postgres import LoadStats, replace_transactions, upsert_award, upsert_org
+from pipeline.models import AwardRecord, OrgRef, TransactionRecord
 
 SOURCE = "seed"
 
@@ -162,9 +162,43 @@ def _uei(rng: random.Random) -> str:
     return "".join(rng.choice("ABCDEFGHJKLMNPQRSTUVWXYZ0123456789") for _ in range(12))
 
 
-def seed(conn: psycopg.Connection, *, today: date | None = None, rng_seed: int = 7) -> dict:
-    """Insert the sample data set. Safe to call once on an empty database."""
+def _actions(rng: random.Random, award_id: int, amount: Decimal, signed: date, today: date):
+    """An award's money in steps: a base action, one to three modifications
+    since, and sometimes some of it taken back. They add up to `amount`."""
+    days = sorted(rng.randint(1, (today - signed).days) for _ in range(rng.randint(1, 3)))
+    parts = [
+        (amount * Decimal(str(rng.uniform(0.05, 0.3)))).quantize(Decimal("0.01")) for _ in days
+    ]
+    if len(parts) > 1 and rng.random() < 0.4:
+        parts[-1] = -parts[-1] / 2
+        parts[-1] = parts[-1].quantize(Decimal("0.01"))
+    steps = [(signed, amount - sum(parts)), *zip(days, parts, strict=True)]
+    return [
+        TransactionRecord(
+            source=SOURCE,
+            source_id=f"action-{award_id}-{i}",
+            action_date=signed + timedelta(days=at) if i else at,
+            amount=dollars,
+            modification=f"P{i:05d}" if i else "0",
+        )
+        for i, (at, dollars) in enumerate(steps)
+    ]
+
+
+def seed(
+    conn: psycopg.Connection,
+    *,
+    today: date | None = None,
+    rng_seed: int = 7,
+    modifications: bool = False,
+) -> dict:
+    """Insert the sample data set. Safe to call once on an empty database.
+
+    With `modifications`, about a third of the older awards were paid in steps
+    (award_transactions), as real ones are; without, each on the day it was
+    signed, which is easier to check a sum against."""
     rng = random.Random(rng_seed)
+    mrng = random.Random(rng_seed + 2)  # its own, so modifications move no award
     today = today or date.today()
     now = datetime.now(UTC)
     tax = taxonomy()
@@ -296,6 +330,13 @@ def seed(conn: psycopg.Connection, *, today: date | None = None, rng_seed: int =
                     stats,
                 )
                 tag("award", award_id, [slug])
+                if modifications and (today - day).days > 60 and mrng.random() < 0.35:
+                    (paid,) = conn.execute(
+                        "SELECT amount FROM awards WHERE id = %s", (award_id,)
+                    ).fetchone()
+                    replace_transactions(
+                        conn, award_id, _actions(mrng, award_id, paid, day, today), stats
+                    )
                 earlier = [o for o, posted in opps[slug] if posted < day]
                 if earlier and rng.random() < 0.45:
                     conn.execute(

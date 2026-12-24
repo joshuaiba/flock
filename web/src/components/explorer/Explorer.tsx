@@ -497,7 +497,7 @@ export function Explorer({
         {w.latest_data_date ? (
           <>
             Data through {day(w.latest_data_date)}. USAspending publishes Defense contracts about 90 days after they are
-            signed, so every window ends on the newest award on record, not on today.{" "}
+            signed, so every window ends on the newest day on record that an award was signed or paid, not on today.{" "}
             <Link prefetch={false} href="/about/numbers">How the numbers are counted</Link>
             {data.sample ? " · Sample data" : ""}
           </>

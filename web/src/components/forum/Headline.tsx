@@ -60,8 +60,9 @@ export async function HeadlineStats({ days, tag }: PanelProps) {
           <span className="text-muted">no solicitations on record</span>
         </Stat>
       ) : (
-        // Open on the day the window ends, like every other figure here.
-        <Stat label={`Open solicitations, ${endDay(o.as_of)}`} value={o.open_solicitations.toLocaleString("en-US")}>
+        // Open on the day of the newest solicitation, which is well after the
+        // awards' last day: the label names it.
+        <Stat label={`Open solicitations, ${endDay(o.solicitations_as_of)}`} value={o.open_solicitations.toLocaleString("en-US")}>
           <Delta cur={o.open_solicitations} prev={o.prev_open_solicitations} env={forSolicitations(o)} point />
         </Stat>
       )}

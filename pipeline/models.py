@@ -44,3 +44,14 @@ class AwardRecord(BaseModel):
     raw_text: str | None = None
     extraction: dict | None = None
     extraction_model: str | None = None
+
+
+class TransactionRecord(BaseModel):
+    """One action on an award: the base award or a modification."""
+
+    source: str
+    source_id: str
+    action_date: date
+    amount: Decimal  # dollars obligated by this action; negative when it takes money back
+    modification: str | None = None
+    action_type: str | None = None

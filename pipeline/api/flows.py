@@ -11,17 +11,32 @@ It answers with everything the landing page and the three tool views draw:
     missions       the taxonomy's categories, always all of them, in file order
     companies      recipients, with their dollars and first award on record
     flows          agency -> mission, mission -> company and agency -> company
-                   bands, each with its dollars and the ids of its awards
-    awards         the award records those ids name, each with its source link
+                   bands, each with its dollars and how many awards it holds
+    awards         the window's award records, each with its parties, missions
+                   and source link, so a band's awards can be picked out
     max_award_id   the highest award id on record (in any window): what a
                    returning reader compares against to see what is new
     solicitations  solicitations posted in the window or answered by one of
-                   its awards
+                   its awards. The window ends with the awards, so those posted
+                   since are not here: /api/signals counts them
 
 An award tagged with several missions splits its dollars evenly between them
 in the two mission flows, so every column of the flow adds up to the same
 total (the agency -> company flow carries the whole amount). An award whose
 only tag is the root goes to the pseudo-mission "other".
+
+An award's dollars are those obligated on it inside the window (the
+award_obligations view, migrations/011): a contract signed in 2019 is in this
+year's window with what it was paid this year. Its `day` is the first day in
+the window that it was signed or paid. A band cannot be drawn with negative
+dollars, so an award that lost more than it gained in the window counts as 0
+here, and `totals.deobligated` says how much that hides: totals.dollars +
+totals.deobligated is the Forum's figure.
+
+"all" has to fit Vercel's 4.5 MB limit on a response, so an award carries only
+what the site reads: no description, source_id or solicitation (a solicitation
+lists its awards), and a band counts its awards without naming them. On
+2026-12-24, 11,139 awards came to 3.7 MB; the limit is near 13,500.
 
 The window comes from pipeline/api/windows.py and nowhere else.
 """
@@ -45,17 +60,27 @@ def _today() -> date:
 
 
 def latest_and_days(
-    conn: psycopg.Connection,
+    conn: psycopg.Connection, today: date
 ) -> tuple[date | None, dict[date, int], int | None, bool]:
-    """The newest award's day, the number of awards on each day, the highest
-    award id, and whether the database holds the synthetic seed rows. An award
-    without a recipient counts for the highest id only."""
+    """The newest day, not after `today`, that an award was signed or paid; how
+    many awards have each day as their latest (every window ends on the newest
+    day, so an award is in a window exactly when its latest day is); the
+    highest award id; and whether the database holds the synthetic seed rows.
+    An award without a recipient counts for the highest id only."""
     rows = _rows(
         conn,
         AWARDS_CTE
-        + "SELECT aa.day, count(aa.recipient_id) AS n, max(aa.id) AS id FROM aa GROUP BY aa.day",
+        + """
+        SELECT m.day, count(aa.recipient_id) AS n, max(aa.id) AS id
+        FROM aa JOIN (
+            SELECT award_id, max(day) FILTER (WHERE day <= %(today)s) AS day
+            FROM award_obligations GROUP BY award_id
+        ) m ON m.award_id = aa.id
+        GROUP BY m.day
+        """,
+        today=today,
     )
-    days = {r["day"]: r["n"] for r in rows if r["n"]}
+    days = {r["day"]: r["n"] for r in rows if r["n"] and r["day"]}
     max_id = max((r["id"] for r in rows), default=None)
     sample = bool(
         _rows(conn, "SELECT EXISTS (SELECT 1 FROM awards WHERE source = 'seed') AS s")[0]["s"]
@@ -70,7 +95,7 @@ def flows(
     "recent"); None picks the default, the first window with an award in it.
     Raises KeyError for an unknown key."""
     today = today or _today()
-    latest, per_day, max_id, sample = latest_and_days(conn)
+    latest, per_day, max_id, sample = latest_and_days(conn, today)
     counts = windows.count_by_window(per_day, latest)
     chosen = window is None
     key = windows.default_key(counts) if chosen else windows.canonical(window)
@@ -82,14 +107,18 @@ def flows(
         conn,
         AWARDS_CTE
         + """
-        SELECT aa.id, aa.day, aa.amount::float8 AS amount, aa.recipient_id, aa.agency_id,
-               aa.opportunity_id, aa.tags, aa.url, aa.source, aa.source_id,
-               left(aa.description, 180) AS description
-        FROM aa
+        SELECT aa.id, m.day,
+               CASE WHEN aa.amount IS NOT NULL THEN m.amount::float8 END AS amount,
+               aa.recipient_id, aa.agency_id, aa.opportunity_id, aa.tags, aa.url, aa.source
+        FROM aa JOIN (
+            SELECT award_id, min(day) AS day, sum(amount) AS amount
+            FROM award_obligations
+            WHERE (%(start)s::date IS NULL OR day >= %(start)s::date)
+              AND (%(end)s::date IS NULL OR day <= %(end)s::date)
+            GROUP BY award_id
+        ) m ON m.award_id = aa.id
         WHERE aa.recipient_id IS NOT NULL
-          AND (%(start)s::date IS NULL OR aa.day >= %(start)s::date)
-          AND (%(end)s::date IS NULL OR aa.day <= %(end)s::date)
-        ORDER BY aa.day, aa.id
+        ORDER BY m.day, aa.id
         """,
         start=w.start,
         end=w.end,
@@ -107,18 +136,22 @@ def flows(
     def party(table: dict[str, dict], key: str) -> dict:
         return table.setdefault(key, {"id": key, "dollars": 0.0, "awards": 0})
 
-    def band(kind: str, source: str, target: str, dollars: float, award_id: int) -> None:
+    def band(kind: str, source: str, target: str, dollars: float) -> None:
         b = bands.setdefault(
             (kind, source, target),
-            {"kind": kind, "source": source, "target": target, "dollars": 0.0, "award_ids": []},
+            {"kind": kind, "source": source, "target": target, "dollars": 0.0, "awards": 0},
         )
         b["dollars"] += dollars
-        b["award_ids"].append(award_id)
+        b["awards"] += 1
 
     out_awards = []
     opp_awards: dict[int, list[int]] = {}
+    deobligated = 0.0
     for a in awards:
         amount = _money(a["amount"])
+        if amount < 0:
+            deobligated += amount
+            a["amount"] = amount = 0.0
         tags = [t for t in a["tags"] if t in missions] or [OTHER]
         if OTHER in tags and OTHER not in missions:
             missions[OTHER] = {
@@ -144,9 +177,9 @@ def flows(
             m["awards"] += 1
             m["companies"].add(co)
             mt[t] = mt.get(t, 0.0) + share
-            band("agency-mission", ag, m["id"], share, a["id"])
-            band("mission-company", m["id"], co, share, a["id"])
-        band("agency-company", ag, co, amount, a["id"])
+            band("agency-mission", ag, m["id"], share)
+            band("mission-company", m["id"], co, share)
+        band("agency-company", ag, co, amount)
         if a["opportunity_id"]:
             opp_awards.setdefault(a["opportunity_id"], []).append(a["id"])
         out_awards.append(
@@ -159,9 +192,6 @@ def flows(
                 "missions": tags,
                 "url": a["url"],
                 "source": a["source"],
-                "source_id": a["source_id"],
-                "description": a["description"],
-                "opportunity": f"opp:{a['opportunity_id']}" if a["opportunity_id"] else None,
             }
         )
 
@@ -273,6 +303,7 @@ def flows(
         "max_award_id": max_id,
         "totals": {
             "dollars": sum(c["dollars"] for c in company_list),
+            "deobligated": deobligated,
             "awards": len(out_awards),
             "companies": len(company_list),
             "agencies": sum(1 for g in agencies.values() if g["awards"]),

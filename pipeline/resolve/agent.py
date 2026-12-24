@@ -40,7 +40,7 @@ from pydantic_ai import Agent, ModelRetry, RunContext
 from pydantic_ai.messages import ModelMessage, ModelRequest, ToolReturnPart
 
 from pipeline.agents import budgets, run_log, settings
-from pipeline.extract.llm import CACHE_INSTRUCTIONS, Provider, provider_for
+from pipeline.extract.llm import CACHE_INSTRUCTIONS, REQUEST_TIMEOUT, Provider, provider_for
 from pipeline.resolve.apply import MERGE_CONFIDENCE, SEPARATE_CONFIDENCE
 from pipeline.resolve.deps import ResolveDeps, open_cache_conn
 from pipeline.resolve.models import CandidatePair, MergeDecision
@@ -71,9 +71,10 @@ names. Decide whether they are the same legal entity.
 
 Decisions
 - "merge": both records are the SAME legal entity under different spellings or
-  from different sources. This includes a DBA ("doing business as") name, a
-  former name after a rename or rebrand, and a division or business unit written
-  after the company name, the way DoD announcements do it: "Lockheed Martin
+  from different sources, or registered more than once. This includes a DBA
+  ("doing business as") name, a former name after a rename or rebrand, and a
+  division or business unit written after the company name, the way DoD
+  announcements do it: "Lockheed Martin
   Corp., Missiles and Fire Control" is Lockheed Martin Corp. Set canonical_org_id
   to the record that should survive: prefer the one with a UEI, then the plainer
   legal name.
@@ -89,10 +90,14 @@ Decisions
   to a guess; a person reviews those.
 
 How to judge
-- A UEI is SAM.gov's unique entity id. The same UEI means the same entity.
-  Different UEIs mean different registrations: that is "separate" unless the
-  evidence shows one of them is a superseded or duplicate registration of the
-  same entity, in which case say "unsure".
+- A UEI identifies a SAM.gov registration. The same UEI means the same entity.
+  Different UEIs do NOT by themselves mean different companies: a company often
+  registers each of its sites, so one legal company can hold many UEIs at many
+  addresses. The same legal name (same legal form too) with a common parent, or
+  one named as the other's parent, is one company: "merge". The same legal name
+  with different UEIs and nothing that ties the two together is "unsure", not
+  "separate". Say "separate" when the evidence points to different owners, to a
+  different legal form with no common parent, or to unrelated lines of business.
 - Name similarity alone is never enough for a confident merge. Defense
   contractors reuse the same words across parents, subsidiaries and ventures.
 - A shared address supports a merge but does not prove it; subsidiaries often
@@ -121,7 +126,8 @@ Evidence and confidence
 - Confidence is your probability that `decision` is right. Use {MERGE_CONFIDENCE} or more only
   with direct evidence, such as a registry record listing one name as the
   other's DBA or former name, the same registered entity under both names, or
-  (for "separate") different registrations or parents.
+  (for "separate") different parents or owners. Different UEIs or addresses
+  alone never justify that much confidence.
 - A decision at {MERGE_CONFIDENCE} or more is applied automatically, with no person checking it.
   It is therefore only accepted when at least one evidence item that supports
   it comes from a tool that returned data in this conversation (source "sam",
@@ -319,6 +325,7 @@ def decide(pair: CandidatePair, deps: ResolveDeps, *, provider: Provider | None 
                 deps=run_deps,
                 instructions=instructions_for(limits.tool_calls_limit),
                 usage_limits=limits,
+                model_settings={"timeout": REQUEST_TIMEOUT},
             )
         )
     except Exception as e:

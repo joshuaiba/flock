@@ -26,6 +26,11 @@ SECRET_FIELDS = ("anthropic_api_key", "gemini_api_key", "sam_api_key", "logfire_
 # Provider prefix -> the environment variable holding its API key.
 PROVIDER_KEYS = {"anthropic": "ANTHROPIC_API_KEY", "gemini": "GEMINI_API_KEY"}
 DEFAULT_PROVIDER = "gemini"  # what a name without a prefix means
+# What stands in for a provider whose key is missing or rejected.
+FALLBACK_MODELS = {
+    "anthropic": "gemini:gemini-3.8-flash",
+    "gemini": config.DEFAULT_EXTRACT_MODEL,
+}
 
 
 class Settings(BaseSettings):
@@ -43,6 +48,9 @@ class Settings(BaseSettings):
     extract_model: str = config.DEFAULT_EXTRACT_MODEL
     resolve_model: str = config.DEFAULT_RESOLVE_MODEL
 
+    # Carry on with the other provider when the configured one has no key, its key
+    # is rejected or its credit is spent, if the other's key is set.
+    llm_fallback: bool = True
     # Seconds between LLM calls (pipeline.extract.llm.Provider paces itself).
     llm_min_interval: float = Field(default=1.0, ge=0)
     # Estimated month-to-date spend at which LLM passes stop (pipeline.agents.costs).
@@ -66,6 +74,7 @@ class Settings(BaseSettings):
     @field_validator(
         "extract_model",
         "resolve_model",
+        "llm_fallback",
         "llm_min_interval",
         "monthly_llm_budget_usd",
         "extract_request_limit",
@@ -130,11 +139,28 @@ def model_label(name: str) -> str:
     return f"{provider}:{model}"
 
 
+def _key_for(provider: str, settings: Settings) -> SecretStr | None:
+    return getattr(settings, f"{provider}_api_key")
+
+
+def has_key(name: str, settings: Settings | None = None) -> bool:
+    """Is the API key for `name`'s provider set?"""
+    return _key_for(parse_model(name)[0], settings or get_settings()) is not None
+
+
+def fallback_model(name: str, settings: Settings | None = None) -> str | None:
+    """The other provider's model to use when `name` cannot be, or None when
+    that is switched off (LLM_FALLBACK=false) or the other provider has no key."""
+    settings = settings or get_settings()
+    other = FALLBACK_MODELS[parse_model(name)[0]]
+    return other if settings.llm_fallback and has_key(other, settings) else None
+
+
 def build_model(name: str, settings: Settings | None = None) -> Model:
     """The Pydantic AI model for `name`, authenticated with its provider's API key."""
     provider, model = parse_model(name)
     settings = settings or get_settings()
-    key: SecretStr | None = getattr(settings, f"{provider}_api_key")
+    key = _key_for(provider, settings)
     if key is None:
         raise RuntimeError(
             f"{PROVIDER_KEYS[provider]} is not set (needed for model {model_label(name)!r})"

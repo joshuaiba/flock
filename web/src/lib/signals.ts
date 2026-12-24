@@ -10,10 +10,14 @@ import { tagLabel } from "./tags";
 export type SignalOrg = { id: number; name: string; kind: OrgKind; tag: string | null };
 
 export type Envelope = {
-  /** The day every window ends on: the newest award on record, not today.
+  /** The day every award window ends on: the newest day on record that an
+   *  award was signed or paid, not today.
    *  The sources publish contracts weeks to months after signing, so the
    *  record's last day can be far behind the calendar. */
   as_of: string;
+  /** The day windows end on for figures that count solicitations, which are
+   *  published at once: usually months after `as_of`. See forSolicitations. */
+  solicitations_as_of: string;
   /** when the numbers were last computed; can be months after `as_of` */
   refreshed_at: string;
   window_days: number;
@@ -134,8 +138,14 @@ export type TopicPage = Page<TopicRow> & { bucket_days: number; series_start: st
 
 export type AwardRow = {
   id: number;
+  /** dollars obligated on it in the window, less any taken back */
   amount: number | null;
+  /** the last day in the window it was signed or paid */
   day: string;
+  /** the day it was signed, which can be years before the window */
+  signed: string;
+  /** everything obligated on it so far, in or out of the window */
+  total: number | null;
   description: string | null;
   url: string | null;
   stage: StageKey | null;
@@ -209,8 +219,10 @@ export type OrgSignals = Envelope & {
 };
 
 export type Definitions = {
-  /** the day every window ends on: the newest award on record */
+  /** the day every award window ends on: the newest day an award was signed or paid */
   as_of: string;
+  /** the same for solicitation figures: the newest solicitation */
+  solicitations_as_of: string;
   refreshed_at: string;
   sample: boolean;
   first_award_day: string | null;
@@ -240,7 +252,7 @@ export function priorLabel(days: number): string {
   return days === 365 ? "the prior year" : `the prior ${days} days`;
 }
 
-// A window ends on the record's newest award (`as_of`), which is usually
+// A window ends on the newest day an award was signed or paid (`as_of`), which is usually
 // weeks or months before today. So a window is never "the last 90 days": it
 // is "the 90 days to Aug 19", and these three helpers are the only places
 // that say so.
@@ -303,10 +315,11 @@ export function pct(v: number): string {
   return `${Math.round(a * 100)}%`;
 }
 
-/** An envelope whose `prior_complete` is the solicitation one, for figures
- *  that count solicitations (open, posted) inside a response about awards. */
-export function forSolicitations<E extends Pick<Envelope, "window_days" | "coverage">>(env: E): E {
-  return { ...env, coverage: { ...env.coverage, prior_complete: env.coverage.solicitations_prior_complete } };
+/** The same envelope for figures that count solicitations (open, posted): it
+ *  ends on the newest solicitation instead of the newest award, and its
+ *  `prior_complete` is the solicitation one. */
+export function forSolicitations<E extends Pick<Envelope, "as_of" | "solicitations_as_of" | "coverage">>(env: E): E {
+  return { ...env, as_of: env.solicitations_as_of, coverage: { ...env.coverage, prior_complete: env.coverage.solicitations_prior_complete } };
 }
 
 /** Change between two counts or amounts, or null when there is nothing to

@@ -1,8 +1,8 @@
-"""One entity-resolution pass: block -> auto-merge by UEI -> agent -> apply.
+"""One entity-resolution pass: merge by UEI -> merge by rule -> agent -> apply.
 
     stats = runner.run(conn, limit=50, dry_run=False)
 
-Commits as it goes: after every UEI auto-merge, after every agent run (so the
+Commits as it goes: after every UEI and rule merge, after every agent run (so the
 agent_runs row, the http_cache rows and the SAM.gov quota count survive even
 when the run failed), and after every applied decision. A failed or
 over-budget run applies nothing for its pair. One pair (or one auto-merge)
@@ -23,12 +23,17 @@ import psycopg
 from pipeline.agents import costs, run_log, tracing
 from pipeline.extract.llm import Provider
 from pipeline.http import PoliteClient
-from pipeline.resolve import agent, apply, candidates
-from pipeline.resolve.deps import ResolveDeps
+from pipeline.resolve import agent, apply, candidates, rules
+from pipeline.resolve.deps import ResolveDeps, open_cache_conn
+from pipeline.resolve.recipients import Lookups
 
 log = logging.getLogger(__name__)
 
 ERROR_CHARS = 300
+# USAspending recipient pages asked for per pass (cached for 30 days). The site
+# takes several seconds a page, so a first run over everything is a backfill:
+# `python -m pipeline.resolve rules --max-lookups 1000`.
+MAX_LOOKUPS = 60
 
 
 def _usage(conn: psycopg.Connection, since_id: int) -> dict[str, int]:
@@ -51,8 +56,8 @@ def _usage(conn: psycopg.Connection, since_id: int) -> dict[str, int]:
     }
 
 
-def _failure(ref: str, run_id: int | None, error: str) -> dict:
-    return {"input_ref": ref, "run_id": run_id, "error": run_log.redact(error)[:ERROR_CHARS]}
+def _failure(input_ref: str, run_id: int | None, error: str) -> dict:
+    return {"input_ref": input_ref, "run_id": run_id, "error": run_log.redact(error)[:ERROR_CHARS]}
 
 
 def _settle(conn: psycopg.Connection) -> None:
@@ -70,6 +75,55 @@ def _both_live(conn: psycopg.Connection, a: int, b: int) -> bool:
     return n == 2
 
 
+def plan_rules(
+    conn: psycopg.Connection,
+    *,
+    http: PoliteClient | None = None,
+    max_lookups: int = MAX_LOOKUPS,
+    override_agent: bool = False,
+) -> rules.Plan:
+    """rules.plan with its own cache connection and client."""
+    cache = open_cache_conn(conn)
+    client = http or PoliteClient(min_interval=1.0, max_retries=1)
+    try:
+        lookups = Lookups(cache or conn, client, limit=max_lookups)
+        planned = rules.plan(conn, lookups, override_agent=override_agent)
+        conn.commit()  # end the read transaction, so each merge is its own
+        return planned
+    finally:
+        if http is None:
+            client.close()
+        if cache is not None:
+            cache.close()
+
+
+def _run_rules(
+    conn: psycopg.Connection,
+    out: dict,
+    *,
+    http: PoliteClient | None,
+    max_lookups: int,
+    dry_run: bool,
+) -> None:
+    """The rules step of run(). It never sinks the pass: the agent can go on
+    without it, and its merges are found again the next night."""
+    try:
+        planned = plan_rules(conn, http=http, max_lookups=max_lookups)
+        if dry_run:
+            out["rule_merged"], out["parent_links"] = len(planned.merges), len(planned.links)
+            return
+        done = rules.apply_plan(conn, planned)
+    except Exception as e:
+        log.exception("the rules step failed")
+        _settle(conn)
+        out["failed"] += 1
+        out["failures"].append(_failure("rules", None, f"{type(e).__name__}: {e}"))
+        return
+    out["rule_merged"], out["parent_links"] = done["rule_merged"], done["parent_links"]
+    out["failed"] += done["failed"]
+    out["failures"] += [_failure(**f) for f in done["failures"]]
+
+
 def run(
     conn: psycopg.Connection,
     *,
@@ -77,11 +131,14 @@ def run(
     dry_run: bool = False,
     provider: Provider | None = None,
     http: PoliteClient | None = None,
+    max_lookups: int = MAX_LOOKUPS,
 ) -> dict:
     """Resolve up to `limit` candidate pairs. Returns JSON-serializable stats:
 
     dry_run        bool; when true the action counts below are "would have"
     auto_merged    organizations merged because they share a UEI (no agent)
+    rule_merged    organizations merged by a rule (rules.py; no agent)
+    parent_links   subsidiaries linked to a parent company on record
     candidates     name pairs sent to the agent
     runs           agent_runs rows written (one per attempt)
     merged         agent decisions applied as merges
@@ -92,10 +149,12 @@ def run(
                    auto-merges that hit a database error
     skipped        pairs dropped because an earlier merge in this run made them stale
     over_budget    only present when the agent was not run because the month's
-                   LLM budget is spent (pipeline.agents.costs); UEI auto-merges
-                   still happen
-    stopped        only present when the pass ended early: the model's daily
-                   quota (Gemini) or credit (Anthropic) is spent
+                   LLM budget is spent (pipeline.agents.costs); UEI and rule
+                   merges still happen
+    stopped        only present when the pass ended early: the model's API key
+                   was rejected, or its quota or credit is spent
+    fell_back      only present when the configured model could not be used and
+                   the other provider's was
     failures       [{input_ref, run_id, error}] for those
     requests, input_tokens, output_tokens, total_tokens, tool_calls
                    usage totals for this run
@@ -105,6 +164,8 @@ def run(
     out: dict = {
         "dry_run": dry_run,
         "auto_merged": 0,
+        "rule_merged": 0,
+        "parent_links": 0,
         "candidates": 0,
         "merged": 0,
         "non_matches": 0,
@@ -142,7 +203,9 @@ def run(
                 continue
         out["auto_merged"] += 1
 
-    # UEI auto-merges above need no model. The agent does, so the budget is
+    _run_rules(conn, out, http=http, max_lookups=max_lookups, dry_run=dry_run)
+
+    # The merges above need no model. The agent does, so the budget is
     # checked here; over budget, no pairs are proposed and none are lost.
     blocked = costs.over_budget(conn)
     if blocked:
@@ -181,9 +244,9 @@ def run(
                     out["failed"] += 1
                     out["failures"].append(_failure(ref, outcome.run_id, outcome.error or ""))
                     if provider.exhausted:
-                        # The model's quota or credit is spent: every further
-                        # pair would fail the same way. Stop; they are
-                        # re-proposed next run.
+                        # The key was rejected, or the quota or credit is spent:
+                        # every further pair would fail the same way. Stop;
+                        # they are re-proposed next run.
                         out["stopped"] = f"model {provider.exhausted_reason}"
                         log.error("%s; stopping the resolve pass", out["stopped"])
                         break
@@ -207,6 +270,8 @@ def run(
         finally:
             if http is None:
                 client.close()
+            if provider.fell_back:
+                out["fell_back"] = provider.fell_back
 
     out.update(_usage(conn, since_id))
     out["pending_total"] = conn.execute(

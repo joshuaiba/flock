@@ -16,10 +16,10 @@ function apiBase(): string {
   return base.endsWith("/") ? base : `${base}/`;
 }
 
-async function ask(path: string): Promise<Response> {
+async function ask(path: string, signal?: AbortSignal): Promise<Response> {
   // Not in the data cache: the page itself is what is cached. (The pages are
   // `force-static`, so an uncached fetch does not make them dynamic.)
-  const res = await fetch(new URL(`api/${path}`, apiBase()), { cache: "no-store" });
+  const res = await fetch(new URL(`api/${path}`, apiBase()), { cache: "no-store", signal });
   if (!res.ok && res.status !== 404) throw new Error(`api/${path}: ${res.status}`);
   return res;
 }
@@ -47,9 +47,18 @@ export async function serverGet<T>(path: string): Promise<T> {
 }
 
 /** The same for one row by its number: null when the API says there is none. */
-export async function serverFind<T>(path: string): Promise<T | null> {
-  const res = await ask(ofLoad(path, (await getRecord()).refreshed_at));
+export async function serverFind<T>(path: string, signal?: AbortSignal): Promise<T | null> {
+  const res = await ask(ofLoad(path, (await getRecord()).refreshed_at), signal);
   return res.ok ? ((await res.json()) as T) : null;
+}
+
+/** For a panel the page can do without: null when there is no answer, or none
+ *  within ten seconds. The page is then drawn without the panel, and kept for
+ *  fifteen minutes instead of until the next load, so the panel comes back. */
+export async function serverTry<T>(path: string): Promise<T | null> {
+  const found = await serverFind<T>(path, AbortSignal.timeout(10_000)).catch(() => null);
+  if (found === null) await keepFor(900);
+  return found;
 }
 
 const HOUR = 3600;

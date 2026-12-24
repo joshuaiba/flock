@@ -2,7 +2,7 @@ import { SeriesChart } from "@/components/SeriesChart";
 import { Panel, signedPct } from "@/components/Signals";
 import { plural } from "@/lib/format";
 import { getRecord, serverGet } from "@/lib/server";
-import { bucketLabels, endDay, pct, period, priorLabel, signalPath, type TopicPage, type TopicRow } from "@/lib/signals";
+import { bucketLabels, endDay, forSolicitations, pct, period, priorLabel, signalPath, type TopicPage, type TopicRow } from "@/lib/signals";
 import { tagLabel, tagPhrase } from "@/lib/tags";
 import { PanelEmpty, type PanelProps } from "./shared";
 
@@ -96,10 +96,12 @@ function Topic({
 export async function HeatingUp({ days, tag, className = "" }: PanelProps) {
   // Topics are categories, so this endpoint takes no category filter: every
   // topic is listed and the chosen one is marked.
-  const [d, defs] = await Promise.all([
+  const [topics, defs] = await Promise.all([
     serverGet<TopicPage>(signalPath("topics", { window: days })),
     getRecord(),
   ]);
+  // Every figure here counts solicitations, so it ends on the newest of them.
+  const d = forSolicitations(topics);
 
   if (d.items.length === 0)
     return (

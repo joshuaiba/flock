@@ -1,6 +1,8 @@
 """Entity-resolution command line.
 
     uv run python -m pipeline.resolve run [--limit 50] [--dry-run]
+    uv run python -m pipeline.resolve rules [--dry-run] [--max-lookups 60]
+                                            [--override-agent-non-matches]
     uv run python -m pipeline.resolve review [--list | --accept ID | --reject ID]
                                              [--canonical ORG_ID]
     uv run python -m pipeline.resolve merges [--limit 20]
@@ -12,6 +14,11 @@ run     One resolver pass (runner.run). Emits a stats JSON line on stdout via
         http_cache rows are written, but nothing is merged, queued or
         recorded as a non-match; the summary's per-decision averages are the
         cost estimate.
+rules   Only the merges and parent links that need no model (rules.py), which
+        `run` also does first. No tokens. --dry-run prints them and changes
+        nothing but the http_cache. --override-agent-non-matches also makes
+        merges that a non-match recorded by the agent forbids; what a person
+        rejected or undid always stands.
 review  Without flags: prints the open pending_merges and asks about each one:
         accept (same organization: merge), reject (different: never ask
         again), skip, quit. --list only prints. --accept / --reject act on one
@@ -21,7 +28,8 @@ undo    Reverse one merge from its snapshot.
 
 Exit codes: 0 on success. `run` exits 2 when pairs were sent to the agent and
 every one of them failed (same convention as dod_contracts: the CI step shows
-as failed without anything being half-applied). `review --accept/--reject` and
+as failed without anything being half-applied); a pass that stopped at the
+first pair because the API key was rejected counts as all failed. `review --accept/--reject` and
 `undo` exit 1 when the action is refused (unknown id, already reviewed, a
 later merge in the way).
 """
@@ -41,7 +49,7 @@ from pipeline import stats
 from pipeline.db import connect
 from pipeline.extract.llm import Provider
 from pipeline.http import PoliteClient
-from pipeline.resolve import apply, runner
+from pipeline.resolve import apply, rules, runner
 
 log = logging.getLogger(__name__)
 
@@ -69,10 +77,13 @@ def summarize_run(st: dict) -> str:
         )
     if st.get("over_budget"):
         lines.append(f"agent not run: {st['over_budget']}")
+    if st.get("fell_back"):
+        lines.append(f"FALLBACK MODEL IN USE: {st['fell_back']}")
     if st.get("stopped"):
         lines.append(f"stopped early: {st['stopped']}")
     lines += [
         f"auto-merged by UEI: {st['auto_merged']}",
+        f"merged by rule: {st['rule_merged']} (and {st['parent_links']} parent links)",
         f"pairs sent to the agent: {decided_pairs(st)}"
         + (f" ({st['skipped']} skipped as stale)" if st["skipped"] else ""),
         f"  {would}merged: {st['merged']}",
@@ -106,8 +117,65 @@ def cmd_run(
     st = runner.run(conn, limit=limit, dry_run=dry_run, provider=provider, http=http)
     stats.emit("resolve", st)
     print(summarize_run(st), file=err)
-    n = decided_pairs(st)
-    return EXIT_ALL_FAILED if n and st["failed"] >= n else 0
+    # Not "failed >= pairs": a pass that stops at the first pair (a rejected
+    # key) has one failure and dozens of pairs it never got to.
+    decided = st["merged"] + st["non_matches"] + st["pending"]
+    if decided_pairs(st) and not decided:
+        return EXIT_ALL_FAILED
+    # The configured model could not be used and its stand-in ran out as well.
+    return EXIT_ALL_FAILED if "fell_back" in st and "stopped" in st else 0
+
+
+# --------------------------------------------------------------------- rules
+
+
+def print_plan(planned: rules.Plan, out: TextIO) -> None:
+    for m in planned.merges:
+        print(
+            f"merge  {m.other_name} (#{m.other_id}, {m.other_uei or 'no UEI'}) -> "
+            f"{m.canonical_name} (#{m.canonical_id})  [{m.rule}] {m.reason}",
+            file=out,
+        )
+    for link in planned.links:
+        print(
+            f"link   {link.child_name} (#{link.child_id}) part of "
+            f"{link.parent_name} (#{link.parent_id})",
+            file=out,
+        )
+    for a, b, name in planned.blocked:
+        print(f"blocked  {name}: #{a} and #{b} are recorded as different", file=out)
+    print(
+        f"{len(planned.merges)} merges, {len(planned.links)} parent links, "
+        f"{len(planned.blocked)} blocked by a recorded non-match, "
+        f"{len(planned.unexplained)} same-name groups left for the agent; "
+        f"{planned.lookups} lookups sent, {planned.unanswered} unanswered",
+        file=out,
+    )
+
+
+def cmd_rules(
+    conn: psycopg.Connection,
+    *,
+    dry_run: bool,
+    max_lookups: int,
+    override_agent: bool,
+    out: TextIO,
+    http: PoliteClient | None = None,
+) -> int:
+    planned = runner.plan_rules(
+        conn, http=http, max_lookups=max_lookups, override_agent=override_agent
+    )
+    print_plan(planned, out)
+    if dry_run:
+        print("DRY RUN: nothing was changed.", file=out)
+        return 0
+    done = rules.apply_plan(conn, planned)
+    print(
+        f"applied: {done['rule_merged']} merges, {done['parent_links']} parent links, "
+        f"{done['failed']} failed",
+        file=out,
+    )
+    return EXIT_ALL_FAILED if done["failed"] and not done["rule_merged"] else 0
 
 
 # -------------------------------------------------------------------- review
@@ -341,6 +409,20 @@ def build_parser() -> argparse.ArgumentParser:
         help="run the agent (spends tokens) but write no merges, pending rows or non-matches",
     )
 
+    by_rule = sub.add_parser("rules", help="merges and parent links that need no model")
+    by_rule.add_argument("--dry-run", action="store_true", help="print the plan, change nothing")
+    by_rule.add_argument(
+        "--max-lookups",
+        type=int,
+        default=runner.MAX_LOOKUPS,
+        help="USAspending pages to ask for (several seconds each; cached 30 days)",
+    )
+    by_rule.add_argument(
+        "--override-agent-non-matches",
+        action="store_true",
+        help="also merge pairs only the agent called different (never a person's rejection)",
+    )
+
     review = sub.add_parser("review", help="review pending merges")
     how = review.add_mutually_exclusive_group()
     how.add_argument("--list", action="store_true", help="print pending merges and exit")
@@ -386,6 +468,15 @@ def dispatch(
     if args.command == "run":
         return cmd_run(
             conn, limit=args.limit, dry_run=args.dry_run, err=err, provider=provider, http=http
+        )
+    if args.command == "rules":
+        return cmd_rules(
+            conn,
+            dry_run=args.dry_run,
+            max_lookups=args.max_lookups,
+            override_agent=args.override_agent_non_matches,
+            out=out,
+            http=http,
         )
     if args.command == "review":
         if args.canonical is not None and args.accept is None:

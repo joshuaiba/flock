@@ -21,6 +21,10 @@ function reading(items: AwardRow[], when: string, tag: string | null): string {
   return `${head} ${WORDS[k] ?? k} went to ${tagPhrase(top)}.`;
 }
 
+/** Whether it was signed in an earlier year than it was paid: then the row says
+ *  so, or a 2019 contract would read as a new one. */
+const older = (a: AwardRow) => a.signed.slice(0, 4) < a.day.slice(0, 4);
+
 /** The ten biggest single awards in the window: when, who got it, who paid,
  *  in which category and how much, with a link to the source record when
  *  there is one. */
@@ -33,7 +37,7 @@ export async function LargestAwards({ days, tag, className = "" }: PanelProps) {
       takeaway={d.items.length > 0 ? reading(d.items, period(d), tag) : undefined}
       note={
         <>
-          Largest obligated amount first.
+          By dollars obligated in the window, largest first. An older contract is listed with what it was paid in it.
           {/* only where there is a pointer to point with */}
           <span className="hidden [@media(hover:hover)]:inline"> Point at a recipient for what the award was for.</span>
         </>
@@ -77,7 +81,10 @@ export async function LargestAwards({ days, tag, className = "" }: PanelProps) {
                 );
                 return (
                   <tr key={a.id}>
-                    <td className="hidden w-px whitespace-nowrap pr-8! text-muted md:table-cell">{day(a.day, d.window_days < 365)}</td>
+                    <td className="hidden w-px whitespace-nowrap pr-8! text-muted md:table-cell">
+                      {day(a.day, d.window_days < 365)}
+                      {older(a) && <span className="block text-[0.8125rem]">signed {a.signed.slice(0, 4)}</span>}
+                    </td>
                     <td className="w-full max-w-0 md:w-[30%]" title={a.description ?? undefined}>
                       {a.recipient ? (
                         <OrgLink org={a.recipient} className="max-w-full align-middle" />
@@ -86,7 +93,10 @@ export async function LargestAwards({ days, tag, className = "" }: PanelProps) {
                       )}
                       <span className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[0.8125rem] text-muted md:hidden">
                         {a.agency && <span className="min-w-0 truncate">{a.agency.name}</span>}
-                        <span className="whitespace-nowrap">{day(a.day)}</span>
+                        <span className="whitespace-nowrap">
+                          {day(a.day)}
+                          {older(a) && `, signed ${a.signed.slice(0, 4)}`}
+                        </span>
                         <span className="sm:hidden">{source}</span>
                       </span>
                     </td>

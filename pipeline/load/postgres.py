@@ -13,13 +13,13 @@ undoing the merge.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime
 
 import psycopg
 from psycopg.types.json import Jsonb
 
-from pipeline.models import AwardRecord, OrgRef
+from pipeline.models import AwardRecord, OrgRef, TransactionRecord
 
 
 class LoadStats(Counter):
@@ -185,3 +185,51 @@ def load_awards(conn: psycopg.Connection, awards: Iterable[AwardRecord]) -> Load
         for award in awards:
             upsert_award(conn, award, stats)
     return stats
+
+
+def replace_transactions(
+    conn: psycopg.Connection,
+    award_id: int,
+    transactions: Sequence[TransactionRecord],
+    stats: LoadStats,
+) -> None:
+    """Make `transactions` the award's actions: upsert them, and drop any stored
+    one the source no longer lists (it withdraws and re-files actions). Also
+    notes the award's amount now, which is how a later change is noticed."""
+    with conn.transaction():
+        dropped = conn.execute(
+            "DELETE FROM award_transactions WHERE award_id = %s AND NOT (source_id = ANY(%s))",
+            (award_id, [t.source_id for t in transactions]),
+        ).rowcount
+        stats["award_transactions.deleted"] += dropped
+        for t in transactions:
+            (inserted,) = conn.execute(
+                """
+                INSERT INTO award_transactions (award_id, action_date, amount, modification,
+                                                action_type, source, source_id)
+                VALUES (%s, %s, %s, %s, %s, %s, %s)
+                ON CONFLICT (source, source_id) DO UPDATE SET
+                    award_id = EXCLUDED.award_id,
+                    action_date = EXCLUDED.action_date,
+                    amount = EXCLUDED.amount,
+                    modification = EXCLUDED.modification,
+                    action_type = EXCLUDED.action_type,
+                    fetched_at = now()
+                RETURNING (xmax = 0)
+                """,
+                (
+                    award_id,
+                    t.action_date,
+                    t.amount,
+                    t.modification,
+                    t.action_type,
+                    t.source,
+                    t.source_id,
+                ),
+            ).fetchone()
+            stats.record("award_transactions", inserted)
+        conn.execute(
+            "UPDATE awards SET transactions_fetched_at = now(), transactions_amount = amount"
+            " WHERE id = %s",
+            (award_id,),
+        )

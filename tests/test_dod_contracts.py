@@ -6,9 +6,7 @@ import httpx
 import psycopg
 import pytest
 
-from pipeline.extract.contract_announcement import ContractAnnouncement
 from pipeline.http import PoliteClient
-from pipeline.load.postgres import load_awards
 from pipeline.sources.dod_contracts import fetch, normalize, run
 from tests.conftest import FIXTURES
 from tests.fakes import FakeProvider, text_of
@@ -175,61 +173,39 @@ def _lines():
     return [run._line(ARTICLE, JAN27, "inbox")]
 
 
-def test_to_award_multi_awardee():
-    para = normalize.split_paragraphs(JAN27)[2]
-    ext = ContractAnnouncement.model_validate(fake_extraction("<text>\nAktarius LLC, x\n</text>"))
-    award = normalize.to_award(
-        article_id="4042540",
-        url=ARTICLE.url,
-        announced_on=date(2025, 1, 27),
-        fetched_at=datetime(2025, 1, 28),
-        paragraph=para,
-        extraction=ext,
-        model="fake:test",
+@pytest.mark.db
+def test_announcements_are_stored_apart_from_awards(db, monkeypatch):
+    provider = FakeProvider(fake_extraction)
+    monkeypatch.setattr(run.llm, "get_provider", lambda: provider)
+    monkeypatch.setattr(run.facts, "might_matter", lambda text: True)
+
+    counts = Counter()
+    out = run.load_articles(db, _lines(), counts)
+    assert counts["extractions"] == 12 and len(provider.calls) == 12
+    # The fake gives most paragraphs a $10M value their text does not state.
+    assert out["announced_awards.inserted"] == 1 and counts["dropped.value_not_in_text"] == 11
+    row = db.execute(
+        "SELECT value, value_type, announced_on, agency_name, contract_keys, extraction_model"
+        " FROM announced_awards"
+    ).fetchone()
+    assert row == (
+        350_000_000,
+        "ceiling",
+        date(2025, 1, 27),
+        "Department of the Air Force",
+        ["FA487725D0008", "FA487725D0009"],
+        "fake:test",
     )
-    assert award.source_id == "4042540:2"
-    assert award.recipient is None and len(award.awardees) == 2
-    assert award.agency.kind == "office" and award.agency.parent.canonical_name == "Air Force"
-    assert award.raw_text == para.text and award.extraction["amount_type"] == "ceiling"
+    # A ceiling must never be counted as an award.
+    assert db.execute("SELECT count(*) FROM awards").fetchone()[0] == 0
+    assert run.loaded_article_ids(db) == {"4042540"}
+
+    run.load_articles(db, _lines(), Counter())  # already read: no LLM calls
+    assert len(provider.calls) == 12
 
 
 @pytest.mark.db
-def test_extract_and_load_stores_raw_text_and_caches(db, monkeypatch):
-    provider = FakeProvider(fake_extraction)
-    monkeypatch.setattr(run.llm, "get_provider", lambda: provider)
-
-    counts = Counter()
-    awards = run.extract_awards(_lines(), {}, counts)
-    assert counts["extractions.new"] == 12 and len(provider.calls) == 12
-    stats = load_awards(db, awards)
-    assert stats.inserted("awards") == 12
-
-    row = db.execute(
-        "SELECT raw_text, extraction->>'amount_type', extraction_model, recipient_id, signed_at"
-        " FROM awards WHERE source_id = '4042540:2'"
-    ).fetchone()
-    assert row[0].startswith("Aktarius LLC") and row[1] == "ceiling"
-    assert row[2] == "fake:test" and row[3] is None and row[4] == date(2025, 1, 27)
-    awarded_to = db.execute(
-        "SELECT o.canonical_name FROM edges e JOIN awards a ON a.id = e.src_id"
-        " JOIN organizations o ON o.id = e.dst_id"
-        " WHERE e.rel = 'awarded_to' AND a.source_id = '4042540:2' ORDER BY 1"
-    ).fetchall()
-    assert awarded_to == [("Aktarius LLC",), ("DAP Construction Management LLC",)]
-    assert run.loaded_article_ids(db) == {"4042540"}
-
-    # Second pass: unchanged paragraphs reuse the stored extraction, no LLM calls.
-    existing = {
-        r[0]: r[1:]
-        for r in db.execute("SELECT source_id, raw_text, extraction, extraction_model FROM awards")
-    }
-    counts2 = Counter()
-    awards2 = run.extract_awards(_lines(), existing, counts2)
-    assert counts2["extractions.cached"] == 12 and len(provider.calls) == 12
-    assert load_awards(db, awards2).inserted("awards") == 0
-
-
-def test_extraction_stops_when_the_model_is_exhausted(monkeypatch):
+def test_extraction_stops_when_the_model_is_exhausted(db, monkeypatch):
     """Out of credit after three paragraphs: no more requests, and the article
     is dropped whole so a later run redoes it instead of leaving it partial."""
     from pydantic_ai.exceptions import ModelHTTPError
@@ -257,11 +233,13 @@ def test_extraction_stops_when_the_model_is_exhausted(monkeypatch):
     monkeypatch.setattr(run.llm, "get_provider", lambda: provider)
     second = {**_lines()[0], "article_id": "9999999"}
 
+    monkeypatch.setattr(run.facts, "might_matter", lambda text: True)
     counts = Counter()
-    awards = run.extract_awards([*_lines(), second], {}, counts)
-    assert awards == [] and len(requests) == 4  # the second article is never started
-    assert counts["extractions.new"] == 3 and counts["extractions.failed"] == 1
-    assert counts["extractions.stopped"] == 1 and provider.exhausted_reason == "billing error"
+    out = run.load_articles(db, [*_lines(), second], counts)
+    assert len(requests) == 4  # the second article is never started
+    assert counts["extractions.failed"] == 1 and out["stopped"] == "model billing error"
+    assert run.loaded_article_ids(db) == set()
+    assert db.execute("SELECT count(*) FROM announced_awards").fetchone()[0] == 0
 
 
 def test_inbox_picks_up_saved_pages(tmp_path, monkeypatch):
@@ -275,25 +253,26 @@ def test_inbox_picks_up_saved_pages(tmp_path, monkeypatch):
 
 
 @pytest.mark.db
-def test_main_commits_awards_and_agent_runs(db, tmp_path, monkeypatch):
+def test_main_commits_announcements_and_agent_runs(db, tmp_path, monkeypatch):
     """main() must leave its rows committed: visible to a new connection afterwards."""
     dsn = psycopg.conninfo.make_conninfo(db.info.dsn, password=db.info.password)
     monkeypatch.setenv("FLOCK_RAW_DIR", str(tmp_path / "raw"))
     monkeypatch.setattr(run, "connect", lambda: psycopg.connect(dsn))
     monkeypatch.setattr(run, "fetch_lines", lambda skip, max_articles, counts: _lines())
     monkeypatch.setattr(run.llm, "get_provider", lambda: FakeProvider(fake_extraction))
+    monkeypatch.setattr(run.facts, "might_matter", lambda text: True)
 
     assert run.main([]) == 0
 
     with psycopg.connect(dsn) as other:
-        assert other.execute("SELECT count(*) FROM awards").fetchone()[0] == 12
+        assert other.execute("SELECT count(*) FROM announced_awards").fetchone()[0] == 1
         assert other.execute(
             "SELECT count(*), count(DISTINCT input_ref) FROM agent_runs"
             " WHERE agent_name = 'extract:ContractAnnouncement' AND status = 'ok'"
         ).fetchone() == (12, 12)
-        assert other.execute("SELECT input_ref FROM agent_runs ORDER BY id LIMIT 1").fetchone() == (
-            "dod_contracts:4042540:0",
-        )
+        assert other.execute(
+            "SELECT count(*) FROM agent_runs WHERE input_ref LIKE '4042540:%'"
+        ).fetchone() == (12,)
 
 
 @pytest.mark.db
@@ -316,9 +295,9 @@ def test_main_skips_extraction_when_over_the_monthly_budget(db, tmp_path, monkey
     assert run.main([]) == 0  # skipped, not failed
     emitted = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert emitted["over_budget"].startswith("monthly LLM budget reached")
-    assert emitted["articles"] == 1 and "extractions.new" not in emitted and called == []
+    assert emitted["articles"] == 1 and "extractions" not in emitted and called == []
     with psycopg.connect(dsn) as other:
-        assert other.execute("SELECT count(*) FROM awards").fetchone()[0] == 0
+        assert other.execute("SELECT count(*) FROM announced_awards").fetchone()[0] == 0
         # Nothing loaded, so the article is not marked done: a later run extracts it.
         assert run.loaded_article_ids(other) == set()
 

@@ -1,9 +1,10 @@
 """Signals: computed metrics over the award and solicitation stream.
 
 One endpoint per signal, all under /api/signals. Every endpoint reads the
-materialized views in migrations/007_signals.sql and 008 (where each metric's
-exact definition lives, as SQL and comments) and returns the same envelope:
-`as_of` (the day of the newest record; every window ends on it), the window,
+materialized views in migrations/007_signals.sql, 008 and 011 (where each
+metric's exact definition lives, as SQL and comments) and returns the same
+envelope: `as_of` (the newest day an award was signed or changed; every award window ends
+on it), `solicitations_as_of` (the same for solicitation figures), the window,
 the category filter, the source tables the numbers came from, and `coverage`,
 which says how far back the data goes, so a page can tell "no change" from "no
 earlier data to compare with".
@@ -44,21 +45,25 @@ UNCATEGORIZED = {
     "tags": [],
 }
 
-AWARD_TABLES = ["awards", "taggings", "tags", "organizations"]
+AWARD_TABLES = ["awards", "award_transactions", "taggings", "tags", "organizations"]
 OPP_TABLES = ["opportunities", "taggings", "tags", "organizations"]
 
 # The plain-English definitions shown on the "About the numbers" page. Keep in
-# step with migrations/007_signals.sql, which is what actually computes them.
+# step with migrations/007_signals.sql and 011, which are what actually compute them.
 DEFINITIONS: list[dict] = [
     {
         "key": "scope",
         "name": "What is counted",
         "text": (
             "Only awards and solicitations that the classifier tagged as autonomy-related. "
-            "An award's date is the day it was signed; when the source gives no date, the day "
-            "we fetched it. Dollar figures are obligated amounts as published by the source."
+            "Dollar figures are obligated amounts as published by the source, counted on the "
+            "day each was obligated. A contract is paid in steps: money a modification adds this "
+            "month counts this month, whenever the contract was signed, and money a modification "
+            "takes back is subtracted on that day. Where the source lists no separate steps, the "
+            "whole amount counts on the day the award was signed, or, without a date, the day we "
+            "fetched it."
         ),
-        "tables": ["awards", "opportunities", "taggings", "tags"],
+        "tables": ["awards", "award_transactions", "opportunities", "taggings", "tags"],
     },
     {
         "key": "windows",
@@ -66,18 +71,21 @@ DEFINITIONS: list[dict] = [
         "text": (
             "A window of 30, 90 or 365 days is that many days ending on the as-of date, "
             "inclusive. The prior period is the same number of days immediately before it. "
-            "The as-of date is the day of the newest award or solicitation on record, not "
-            "today: USAspending publishes Defense contracts about 90 days after they are "
-            "signed, so the record trails the calendar. When our data does not reach back "
+            "The as-of date is the newest day on record that an award was signed or changed, "
+            "not today: USAspending publishes Defense contracts about "
+            "90 days after they are signed, so the record trails the calendar. "
+            "Solicitations are published at once, so their figures cover the same number of "
+            "days ending on the newest solicitation instead. When our data does not reach back "
             "to the start of the prior period, changes are not shown."
         ),
-        "tables": ["awards"],
+        "tables": ["awards", "award_transactions", "opportunities"],
     },
     {
         "key": "funding",
         "name": "Funding totals",
         "text": (
-            "Dollars and award counts in the window, by company (the recipient), by agency "
+            "Dollars obligated in the window, less any taken back in it, and how many awards "
+            "were signed or paid in it, by company (the recipient), by agency "
             "(the awarding agency or office exactly as the source recorded it; offices are not "
             "rolled up into their parent) and by category. An award with two category tags "
             "counts once in each category, so categories can add up to more than the total."
@@ -105,7 +113,7 @@ DEFINITIONS: list[dict] = [
         "key": "momentum",
         "name": "Momentum",
         "text": (
-            "Award dollars in the window minus award dollars in the prior period, as a dollar "
+            "Dollars obligated in the window minus those in the prior period, as a dollar "
             "change and as a percentage. The percentage is left blank, and the company is kept "
             f"out of percentage rankings, when the prior period is under ${MIN_BASELINE:,}: "
             "growth from almost nothing is noise."
@@ -116,7 +124,8 @@ DEFINITIONS: list[dict] = [
         "key": "new_entrants",
         "name": "New entrants",
         "text": (
-            "Companies whose earliest autonomy award in our data falls inside the window. Our "
+            "Companies whose earliest autonomy award in our data was signed inside the window. "
+            "Dollars are everything obligated on their awards so far. Our "
             "data starts when the sources start, so a company can be new to this record without "
             "being new to the market."
         ),
@@ -152,7 +161,11 @@ DEFINITIONS: list[dict] = [
     {
         "key": "largest_awards",
         "name": "Largest awards",
-        "text": "Single awards in the window, largest obligated amount first.",
+        "text": (
+            "Single awards by the dollars obligated on them in the window, largest first. An "
+            "older contract is listed when it was paid more in the window, with that sum and "
+            "not its lifetime total."
+        ),
         "tables": AWARD_TABLES,
     },
     {
@@ -173,7 +186,7 @@ DEFINITIONS: list[dict] = [
         "key": "agencies",
         "name": "Agency appetite",
         "text": (
-            "For each agency or office: award dollars and award count in the window, "
+            "For each agency or office: dollars obligated and awards signed or paid in the window, "
             "solicitations it posted in the window, and how its dollars split across categories."
         ),
         "tables": ["awards", "opportunities", "taggings", "tags", "organizations"],
@@ -216,7 +229,9 @@ class Coverage(BaseModel):
 
 
 class Envelope(BaseModel):
-    as_of: date
+    as_of: date  # the last day of every award window
+    # The last day of every solicitation figure's window (posted, open, topics).
+    solicitations_as_of: date
     refreshed_at: datetime
     window_days: int
     tag: str | None
@@ -345,7 +360,7 @@ class TopicRow(BaseModel):
     pct: float | None
     open: int
     rising: bool
-    amount: float  # award dollars in the same window, for context
+    amount: float  # award dollars in the award window of the same length, for context
     series: list[int]
 
 
@@ -357,8 +372,10 @@ class TopicPage(Page):
 
 class AwardRow(BaseModel):
     id: int
-    amount: float | None
-    day: date
+    amount: float | None  # obligated in the window, net
+    day: date  # the last day in the window it was signed or paid
+    signed: date
+    total: float | None  # obligated on it so far, in or out of the window
     description: str | None
     url: str | None
     stage: str | None
@@ -465,6 +482,7 @@ class Family(BaseModel):
 
 class Definitions(BaseModel):
     as_of: date
+    solicitations_as_of: date
     refreshed_at: datetime
     sample: bool
     first_award_day: date | None
@@ -524,11 +542,12 @@ def _envelope(
     )[0]
     first = meta["first_award_day"]
     first_opp = meta["first_opp"]
-    prior_starts = meta["as_of"] - timedelta(days=2 * window - 1)
-    awards_ok = first is not None and first <= prior_starts
-    opps_ok = first_opp is not None and first_opp <= prior_starts
+    span = timedelta(days=2 * window - 1)
+    awards_ok = first is not None and first <= meta["as_of"] - span
+    opps_ok = first_opp is not None and first_opp <= meta["opps_as_of"] - span
     return {
         "as_of": meta["as_of"],
+        "solicitations_as_of": meta["opps_as_of"],
         "refreshed_at": meta["refreshed_at"],
         "window_days": window,
         "tag": tag,
@@ -578,14 +597,16 @@ def _series(
     conn: psycopg.Connection, window: int, as_of: date, column: str
 ) -> tuple[dict, date, float]:
     """`column` of signal_daily per category, in SERIES_BUCKETS equal buckets
-    that span the prior and the current period. Returns ({slug: [values]},
+    that span the prior and the current period of that column's own windows
+    (`as_of` is their last day). Returns ({slug: [values]},
     first day covered, days per bucket)."""
+    windows = "signal_opp_windows" if column == "posted" else "signal_windows"
     rows = _rows(
         conn,
         f"""
         SELECT d.slice, ((d.day - (w.prev_after + 1)) * %(n)s / (2 * w.window_days)) AS bucket,
                sum(d.{column}) AS value
-        FROM signal_daily d JOIN signal_windows w ON w.window_days = %(w)s
+        FROM signal_daily d JOIN {windows} w ON w.window_days = %(w)s
         WHERE d.slice <> '' AND d.day > w.prev_after AND d.day <= w.as_of
         GROUP BY d.slice, bucket
         """,
@@ -608,6 +629,7 @@ def definitions(conn: Conn) -> Definitions:
     meta = _rows(conn, "SELECT * FROM signal_meta")[0]
     return Definitions(
         **{k: meta[k] for k in ("as_of", "refreshed_at", "sample", "first_award_day")},
+        solicitations_as_of=meta["opps_as_of"],
         awards=meta["awards"],
         opportunities=meta["opportunities"],
         min_baseline=MIN_BASELINE,
@@ -625,13 +647,16 @@ def _money_by_family(conn: psycopg.Connection, window: int) -> dict:
     family. An award with no category tag (or only tags outside the taxonomy)
     is "uncategorized". The rows and the window bounds are those behind the
     all-categories total in signal_funding, so the parts sum to that figure.
+    A part is negative when more was taken back than obligated; it then has no
+    share, and the shares are of the positive parts.
     """
     rows = _rows(
         conn,
-        """SELECT a.tags, COALESCE(sum(a.amount), 0) AS amount, count(*) AS awards
-           FROM signal_awards a JOIN signal_windows w ON w.window_days = %(w)s
-           WHERE a.day > w.cur_after AND a.day <= w.as_of
-           GROUP BY a.tags""",
+        """SELECT m.tags, COALESCE(sum(m.amount), 0) AS amount,
+                  count(DISTINCT m.award_id) AS awards
+           FROM signal_obligations m JOIN signal_windows w ON w.window_days = %(w)s
+           WHERE m.day > w.cur_after AND m.day <= w.as_of
+           GROUP BY m.tags""",
         w=window,
     )
     fams = [*families(), UNCATEGORIZED]
@@ -658,6 +683,11 @@ def _money_by_family(conn: psycopg.Connection, window: int) -> dict:
             for slug in slugs:
                 tag_amount[slug] += part / len(slugs)
                 tag_awards[slug] += r["awards"]
+
+    def share(part: Decimal, parts) -> float:
+        whole = sum((p for p in parts if p > 0), zero)
+        return float(part / whole) if part > 0 else 0.0
+
     return {
         "total": float(total),
         "items": [
@@ -666,17 +696,13 @@ def _money_by_family(conn: psycopg.Connection, window: int) -> dict:
                 "label": f["label"],
                 "covers": f["covers"],
                 "amount": float(amount[f["key"]]),
-                "share": float(amount[f["key"]] / total) if total > 0 else 0.0,
+                "share": share(amount[f["key"]], amount.values()),
                 "awards": awards[f["key"]],
                 "tags": [
                     {
                         "tag": slug,
                         "amount": float(tag_amount[slug]),
-                        "share": (
-                            float(tag_amount[slug] / amount[f["key"]])
-                            if amount[f["key"]] > 0
-                            else 0.0
-                        ),
+                        "share": share(tag_amount[slug], [tag_amount[t] for t in f["tags"]]),
                         "awards": tag_awards[slug],
                     }
                     for slug in f["tags"]
@@ -1107,7 +1133,7 @@ def topics(
         w=window,
     )
     env = _envelope(conn, window, None, OPP_TABLES, basis="solicitations")
-    series, start, bucket_days = _series(conn, window, env["as_of"], "posted")
+    series, start, bucket_days = _series(conn, window, env["solicitations_as_of"], "posted")
     items = [
         TopicRow(
             category=r["slice"],
@@ -1141,24 +1167,30 @@ def topics(
 def largest_awards(
     conn: Conn, window: Window = 90, tag: Tag = None, limit: Limit = 10, offset: Offset = 0
 ) -> AwardPage:
-    """Signal 6: the biggest single awards in the window."""
+    """Signal 6: single awards by the dollars obligated on them in the window."""
     sl = _check(window, tag)
     base = """
-        FROM signal_awards a
-        JOIN signal_windows w ON w.window_days = %(w)s
+        FROM (
+            SELECT o.award_id, sum(o.amount) AS amount, max(o.day) AS day
+            FROM signal_obligations o JOIN signal_windows w ON w.window_days = %(w)s
+            WHERE o.day > w.cur_after AND o.day <= w.as_of
+            GROUP BY o.award_id
+        ) m
+        JOIN signal_awards a ON a.id = m.award_id
         LEFT JOIN organizations r ON r.id = a.recipient_id
         LEFT JOIN signal_companies c ON c.org_id = a.recipient_id
         LEFT JOIN organizations g ON g.id = a.agency_id
-        WHERE a.day > w.cur_after AND a.day <= w.as_of AND a.amount IS NOT NULL
+        WHERE a.amount IS NOT NULL
           AND (%(sl)s = '' OR %(sl)s = ANY(a.tags))
     """
     total = _rows(conn, f"SELECT count(*) AS n {base}", w=window, sl=sl)[0]["n"]
     rows = _rows(
         conn,
-        f"""SELECT a.id, a.amount, a.day, a.description, a.url, a.stage, a.tags,
+        f"""SELECT a.id, m.amount, m.day, a.day AS signed, a.amount AS total,
+                   a.description, a.url, a.stage, a.tags,
                    r.id AS r_id, r.canonical_name AS r_name, r.kind AS r_kind, c.tags[1] AS r_tag,
                    g.id AS g_id, g.canonical_name AS g_name, g.kind AS g_kind
-            {base} ORDER BY a.amount DESC, a.day DESC, a.id
+            {base} ORDER BY m.amount DESC, m.day DESC, a.id
             LIMIT %(limit)s OFFSET %(offset)s""",
         w=window,
         sl=sl,
@@ -1175,6 +1207,8 @@ def largest_awards(
                 id=r["id"],
                 amount=float(r["amount"]),
                 day=r["day"],
+                signed=r["signed"],
+                total=float(r["total"]),
                 description=r["description"],
                 url=r["url"],
                 stage=r["stage"],
@@ -1375,11 +1409,11 @@ def watchlist(
             r["recipient_id"]: r["rank"]
             for r in _rows(
                 conn,
-                """SELECT recipient_id, rank() OVER (ORDER BY sum(amount) DESC) AS rank
-                   FROM signal_awards
-                   WHERE first_seen_at <= %(since)s AND recipient_id IS NOT NULL
-                     AND day > %(since)s::date - 90 AND day <= %(since)s::date
-                   GROUP BY recipient_id""",
+                """SELECT m.recipient_id, rank() OVER (ORDER BY sum(m.amount) DESC) AS rank
+                   FROM signal_obligations m JOIN signal_awards a ON a.id = m.award_id
+                   WHERE a.first_seen_at <= %(since)s AND m.recipient_id IS NOT NULL
+                     AND m.day > %(since)s::date - 90 AND m.day <= %(since)s::date
+                   GROUP BY m.recipient_id""",
                 since=since,
             )
         }

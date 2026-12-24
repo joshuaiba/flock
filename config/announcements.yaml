@@ -1,0 +1,99 @@
+# Where announced contracts are read from, and whose are read.
+#
+# Outlets were checked on 2026-12-24: each serves a public feed or WordPress
+# API to our own User-Agent, and its robots.txt allows the path used. Left out
+# because they refuse automated or AI clients: Naval News, USNI News, Defense
+# Daily's API, GovConWire, GlobeNewswire, Business Wire, GlobalSecurity,
+# forth.news. Do not add an outlet without reading its robots.txt.
+#
+#   kind: wordpress  <base>/wp-json/wp/v2/posts (dated, searchable: can catch up)
+#   kind: rss        the feed's newest items only
+#   dod_text: true   posts reprint DoD's daily contract announcements, one
+#                    paragraph per contract (a US government text)
+#   crawl_delay      seconds between requests, from the site's robots.txt
+#   single_request   one request per run (a crawl delay too long to page)
+outlets:
+  clearancejobs:
+    {name: ClearanceJobs, kind: wordpress, url: "https://news.clearancejobs.com", dod_text: true,
+     search: ['"Contracts Valued"']}
+  defensescoop: {name: DefenseScoop, kind: wordpress, url: "https://defensescoop.com"}
+  defensenews: {name: Defense News, kind: wordpress, url: "https://www.defensenews.com"}
+  c4isrnet: {name: C4ISRNET, kind: wordpress, url: "https://www.c4isrnet.com"}
+  twz: {name: The War Zone, kind: wordpress, url: "https://www.twz.com"}
+  seapower: {name: Seapower, kind: wordpress, url: "https://seapowermagazine.org"}
+  dronelife:
+    {name: DRONELIFE, kind: wordpress, url: "https://dronelife.com", single_request: true}
+  shieldai:
+    {name: Shield AI, kind: wordpress, url: "https://shield.ai", crawl_delay: 10}
+  airandspaceforces:
+    {name: Air & Space Forces Magazine, kind: rss, url: "https://www.airandspaceforces.com/feed/"}
+  dronexl: {name: DroneXL, kind: rss, url: "https://dronexl.co/feed.xml"}
+
+# What a catch-up searches each WordPress outlet for (the nightly run reads
+# every recent post instead).
+catch_up_search: [contract, awarded]
+
+# Large companies whose announced contracts are kept whatever they are for.
+# The uncrewed-systems companies are usaspending_recipients in keywords.yaml
+# and are added to these. `org` names the organization we hold when the press
+# writes the name differently; matching ignores case and legal suffixes.
+companies:
+  - {match: Northrop Grumman, org: NORTHROP GRUMMAN SYSTEMS CORPORATION}
+  - {match: Lockheed Martin, org: LOCKHEED MARTIN CORPORATION}
+  - {match: Sikorsky, org: SIKORSKY AIRCRAFT CORPORATION}
+  - {match: Boeing, org: THE BOEING COMPANY}
+  - {match: L3Harris, org: "L3HARRIS TECHNOLOGIES, INC."}
+  - {match: L3 Technologies}
+  - {match: Raytheon, org: RAYTHEON COMPANY}
+  - {match: RTX, org: RTX CORPORATION}
+  - {match: Textron, org: TEXTRON SYSTEMS CORPORATION}
+  - {match: General Dynamics}
+  - {match: BAE Systems}
+  - {match: Leidos}
+  - {match: Huntington Ingalls}
+  - {match: HII}
+  - {match: Palantir}
+  - {match: Kratos, org: "KRATOS UNMANNED AERIAL SYSTEMS, INC"}
+  - {match: Red Cat, org: TEAL DRONES INC}
+  - {match: General Atomics, org: "GENERAL ATOMICS AERONAUTICAL SYSTEMS, INC."}
+  - {match: Anduril, org: "ANDURIL INDUSTRIES, INC."}
+  - {match: AeroVironment, org: "AEROVIRONMENT, INC."}
+  - {match: Saronic, org: "SARONIC TECHNOLOGIES, INC"}
+  - {match: DZYNE, org: "DZYNE TECHNOLOGIES, LLC"}
+  - {match: Ondas}
+  - {match: CX2}
+  - {match: Carnegie Robotics}
+  - {match: SpaceX}
+  - {match: Scale AI}
+
+# Words that make a contract an autonomy one, on top of the usaspending
+# keywords: aircraft and vessels announcements name without saying "unmanned".
+programs:
+  - MQ-1
+  - MQ-4
+  - MQ-8
+  - MQ-9
+  - MQ-20
+  - MQ-25
+  - MQ-28
+  - MQ-58
+  - RQ-4
+  - RQ-7
+  - RQ-11
+  - RQ-20
+  - RQ-21
+  - RQ-28
+  - Global Hawk
+  - Triton
+  - Switchblade
+  - YFQ-42
+  - YFQ-44
+  - MUSV
+  - LUSV
+  - XLUUV
+  - counter-unmanned
+  - counter-small
+  - remotely operated
+  - ground robot
+  - robotic combat
+  - robotic and autonomous

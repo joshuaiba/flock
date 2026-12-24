@@ -1,7 +1,9 @@
 """The explorer's time windows: one function, one anchor.
 
-Every window ends on the same day, the anchor: the day of the newest award on
-record (`latest_data_date`). It is not today, on purpose. USAspending publishes
+Every window ends on the same day, the anchor: the newest day on record that an
+award was signed or paid (`latest_data_date`), never after today. Solicitations
+do not move it: they are current, and one posted today would end every window
+three months after the awards do. It is not today, on purpose. USAspending publishes
 DoD contracts about 90 days after they are signed, so a window that ends today
 holds nothing: "the last 90 days" counted back from the calendar starts after
 the newest award. Counted back from the record, "90 days" is the newest 90

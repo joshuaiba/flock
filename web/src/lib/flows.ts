@@ -26,7 +26,7 @@ export type FlowWindow = {
   days: number | null;
   start: string | null;
   end: string | null;
-  /** the day of the newest award on record: where every window ends */
+  /** the newest day an award was signed or paid: where every window ends */
   latest_data_date: string | null;
   /** "90 days to Aug 19" */
   label: string;
@@ -59,20 +59,19 @@ export type Band = {
   source: string;
   target: string;
   dollars: number;
-  award_ids: number[];
+  awards: number;
 };
 export type Award = {
   id: number;
+  /** the first day in the window it was signed or paid */
   day: string;
+  /** dollars obligated on it inside the window, never below zero */
   amount: number | null;
   agency: string;
   company: string;
   missions: string[];
   url: string | null;
   source: string;
-  source_id: string;
-  description: string | null;
-  opportunity: string | null;
 };
 export type Solicitation = {
   id: string; // "opp:5"
@@ -91,7 +90,9 @@ export type Flows = {
   windows: FlowWindow[];
   sample: boolean;
   max_award_id: number | null;
-  totals: { dollars: number; awards: number; companies: number; agencies: number };
+  /** deobligated: what awards that lost more than they gained in the window
+   *  took back (zero or negative); dollars leaves it out */
+  totals: { dollars: number; deobligated: number; awards: number; companies: number; agencies: number };
   agencies: Party[];
   missions: Mission[];
   companies: Company[];

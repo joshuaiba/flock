@@ -36,9 +36,6 @@ function record(): Flows {
       missions,
       url: `https://www.usaspending.gov/award/${i + 1}`,
       source: "usaspending",
-      source_id: String(i + 1),
-      description: null,
-      opportunity: null,
     });
   }
   awards.sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : a.id - b.id));
@@ -68,7 +65,7 @@ function record(): Flows {
     windows: [w],
     sample: true,
     max_award_id: 120,
-    totals: { dollars: 0, awards: awards.length, companies: companies.length, agencies: 4 },
+    totals: { dollars: 0, deobligated: 0, awards: awards.length, companies: companies.length, agencies: 4 },
     agencies: AGENCIES.map((id) => party(id, "agency")).sort((a, b) => b.dollars - a.dollars),
     missions: MISSIONS.map((slug) => ({ id: `tag:${slug}`, slug, dollars: 0, awards: 0, companies: 0 })),
     companies,

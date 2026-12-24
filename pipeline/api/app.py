@@ -17,8 +17,8 @@ import psycopg
 from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.responses import PlainTextResponse
 
+from pipeline.api import announced, queries, signals, windows
 from pipeline.api import flows as flow_queries
-from pipeline.api import queries, signals, windows
 from pipeline.api.cache import CacheMiddleware
 from pipeline.api.conn import get_conn
 
@@ -95,4 +95,5 @@ def digest(conn: Conn) -> dict:
 
 # Last: FastAPI prepares an included router's routes on the first request that
 # gets as far as it, so on a cold start the routes above do not pay for these.
+app.include_router(announced.router)
 app.include_router(signals.router)

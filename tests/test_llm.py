@@ -396,7 +396,9 @@ SPEND_LIMIT_400 = (
 )
 def test_anthropic_exhaustion_detection(error, expected):
     assert llm.anthropic_exhausted(error) == expected
-    assert llm.exhausted_reason("anthropic", error) == expected
+    # A rejected key is not exhaustion, but it does end the pass (rejected_reason).
+    ends = "API key rejected (HTTP 401)" if error.status_code == 401 else expected
+    assert llm.exhausted_reason("anthropic", error) == ends
 
 
 def test_exhaustion_rules_are_per_provider():
@@ -494,3 +496,88 @@ def test_default_providers_are_paced_by_llm_min_interval(monkeypatch):
     p = llm.get_provider()
     assert p.name == "anthropic:claude-haiku-5-5" and p.kind == "anthropic"
     assert p.min_interval == 0.2
+
+
+GEMINI_BAD_KEY = {
+    "error": {
+        "code": 400,
+        "message": "API key not valid. Please pass a valid API key.",
+        "status": "INVALID_ARGUMENT",
+        "details": [{"reason": "API_KEY_INVALID"}],
+    }
+}
+
+
+@pytest.mark.parametrize(
+    "status, body, reason",
+    [
+        (401, None, "API key rejected (HTTP 401)"),
+        (403, {"error": {"status": "PERMISSION_DENIED"}}, "API key not permitted (HTTP 403)"),
+        (400, GEMINI_BAD_KEY, "API key rejected (HTTP 400)"),
+        (404, None, "model not found (HTTP 404)"),
+        (400, {"error": {"message": "bad request"}}, None),
+        (429, None, None),
+        (500, None, None),
+    ],
+)
+def test_a_refused_provider_is_recognized(status, body, reason):
+    for provider in ("anthropic", "gemini"):
+        assert llm.exhausted_reason(provider, ModelHTTPError(status, "m", body)) == reason
+
+
+def test_a_rejected_key_is_tried_once():
+    sleeps, requests = [], []
+    errors = [anthropic_error(401, "authentication_error", "invalid x-api-key")] * 3
+    p = _claude_provider(errors, sleeps, requests)
+    for _ in range(3):
+        with pytest.raises(llm.ExtractionError):
+            llm.extract("t", Thing, provider=p)
+    assert len(requests) == 1 and sleeps == []
+    assert p.exhausted and p.exhausted_reason == "API key rejected (HTTP 401)"
+
+
+def test_the_fallback_answers_the_call_that_failed():
+    errors = [anthropic_error(401, "authentication_error", "invalid x-api-key")]
+    p = _claude_provider(errors, [])
+    p.fallback = FakeProvider(lambda prompt, info: {"name": "b", "count": 2}, name="gemini:x")
+    assert llm.extract("t", Thing, provider=p).name == "b"
+    assert p.name == "gemini:x" and not p.exhausted
+    assert "used gemini:x instead" in p.fell_back
+
+
+@pytest.mark.parametrize(
+    "keys, switch, name, fallback, fell_back",
+    [
+        (["ANTHROPIC", "GEMINI"], "", "anthropic", "gemini", False),
+        (["ANTHROPIC"], "", "anthropic", None, False),
+        (["ANTHROPIC", "GEMINI"], "false", "anthropic", None, False),
+        (["GEMINI"], "", "gemini", None, True),  # no Claude key: Gemini from the start
+    ],
+)
+def test_fallback_needs_the_other_key(monkeypatch, keys, switch, name, fallback, fell_back):
+    from pipeline.agents import settings as agent_settings
+
+    for key in keys:
+        monkeypatch.setenv(f"{key}_API_KEY", "not-a-key")
+    monkeypatch.setenv("LLM_FALLBACK", switch)
+    agent_settings.reset_settings()
+    p = llm.provider_for("anthropic:claude-haiku-5-5")
+    assert p.kind == name and bool(p.fell_back) is fell_back
+    assert (p.fallback.kind if p.fallback else None) == fallback
+
+
+def test_no_usable_key_names_the_missing_one(monkeypatch):
+    from pipeline.agents import settings as agent_settings
+
+    agent_settings.reset_settings()
+    with pytest.raises(RuntimeError, match="ANTHROPIC_API_KEY is not set"):
+        llm.provider_for("anthropic:claude-haiku-5-5")
+
+
+def test_a_request_that_never_answers_is_retried():
+    from pydantic_ai.exceptions import ModelTimeoutError
+
+    sleeps, requests = [], []
+    p = _claude_provider([ModelTimeoutError("m", "timed out")], sleeps, requests)
+    assert llm.extract("t", Thing, provider=p).name == "a"
+    assert len(requests) == 2 and len(sleeps) == 1
