@@ -1,4 +1,4 @@
-"""Refresh the signal materialized views (migrations/007_signals.sql, 008).
+"""Refresh the signal materialized views (migrations/007_signals.sql, 008, 011).
 
     uv run --env-file .env python -m pipeline.signals
 
@@ -7,9 +7,11 @@ organization merges, so the dashboard's numbers reflect that night's data. All
 views are refreshed in one transaction: readers see either the old set or the
 new set, never a mix, and every signal shares one `as_of` date.
 
-`as_of` is the day every window ends on: the day of the newest award or
-solicitation on record, not the day of the refresh, because the record trails
-the calendar (USAspending publishes Defense contracts about 90 days late).
+`as_of` is the day every award window ends on: the newest day on record that an
+autonomy award was signed or changed, not the day of the refresh, because the
+record trails the calendar (USAspending publishes Defense contracts about 90
+days late). Solicitations are current, so their windows end on a day of their
+own, `opps_as_of`: the newest solicitation's.
 """
 
 from __future__ import annotations
@@ -21,12 +23,13 @@ import psycopg
 from pipeline import db
 from pipeline.stats import emit
 
-# Dependency order: signal_meta fixes as_of, the two snapshots feed the rest,
+# Dependency order: signal_meta fixes as_of, the snapshots feed the rest,
 # and signal_transitions is built from signal_stages.
 VIEWS = [
     "signal_meta",
     "signal_awards",
     "signal_opportunities",
+    "signal_obligations",
     "signal_funding",
     "signal_companies",
     "signal_stages",
@@ -40,7 +43,7 @@ def refresh(conn: psycopg.Connection, *, as_of: date | None = None) -> dict[str,
     """Recompute every signal view. Returns the row count of each.
 
     `as_of` pins the day the windows end on for this refresh; by default it is
-    the newest record's day (see migrations/008)."""
+    each record's own newest day (see migrations/011)."""
     counts: dict[str, int] = {}
     with conn.transaction():
         # Local to this transaction: the next refresh is back to the default.

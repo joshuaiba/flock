@@ -7,10 +7,11 @@ import { FlightPath, pathReading } from "@/components/FlightPath";
 import { Footer } from "@/components/Footer";
 import { PinButton } from "@/components/PinButton";
 import { GraphLink } from "@/components/Signals";
+import { AnnouncedRows, NOT_COUNTED } from "@/components/forum/JustAnnounced";
 import { share } from "@/components/forum/LargestContracts";
-import type { Org, OrgAward, Vehicle } from "@/lib/api";
+import type { Announced, Org, OrgAward, Vehicle } from "@/lib/api";
 import { day, money, moneyRound, plural, truncate } from "@/lib/format";
-import { keepFor, serverFind } from "@/lib/server";
+import { keepFor, serverFind, serverTry } from "@/lib/server";
 import { tagLabel } from "@/lib/tags";
 import "./entity.css";
 
@@ -208,6 +209,8 @@ async function Sheet({ params }: { params: Params }) {
   }
 
   const company = org.kind === "company";
+  // Newer than the record, and not in it. The page stands without them.
+  const announced = company ? ((await serverTry<Announced[]>(`announced?org_id=${org.id}&limit=25`)) ?? []) : [];
   const first = org.awards.slice(0, 25);
   const rest = org.awards.slice(25);
   // The primary category first, then the others.
@@ -263,6 +266,20 @@ async function Sheet({ params }: { params: Params }) {
 
       {/* An organization with no awards has no signals, and gets no row. */}
       {org.award_count > 0 && <EntitySignals id={org.id} Frame={SignalsFrame} />}
+
+      {announced.length > 0 && (
+        <Section title="Just announced" lede={`Contracts of every kind, not only autonomy. ${NOT_COUNTED}`} className="mt-16">
+          <AnnouncedRows items={announced.slice(0, 8)} orgId={org.id} />
+          {announced.length > 8 && (
+            <details className="mt-3">
+              <summary className="ui-link w-fit cursor-pointer py-1">
+                Show {plural(announced.length - 8, "earlier announcement")}
+              </summary>
+              <AnnouncedRows items={announced.slice(8)} orgId={org.id} />
+            </details>
+          )}
+        </Section>
+      )}
 
       {org.path && (
         <Section title="Path to production" lede={pathReading(org.path)} className="mt-16">

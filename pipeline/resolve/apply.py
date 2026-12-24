@@ -58,7 +58,7 @@ log = logging.getLogger(__name__)
 MERGE_CONFIDENCE = 0.9
 SEPARATE_CONFIDENCE = 0.9
 
-MergeSource = Literal["uei", "agent", "review"]
+MergeSource = Literal["uei", "rule", "agent", "review"]
 Action = Literal["merged", "non_match", "pending"]
 ReviewAction = Literal["accepted", "rejected"]
 
@@ -194,13 +194,15 @@ def merge(
     confidence: float | None,
     source: MergeSource,
     agent_run_id: int | None = None,
+    evidence: list[dict] | None = None,
 ) -> int:
     """Merge organization `other_id` into `canonical_id`; returns org_merges.id.
 
     Either id may itself already be merged: both are resolved to their live
     rows first. Raises MergeError if they are (already) the same row, or if
     another session merged one of them while this call waited for the row
-    locks (retry: the ids then resolve to the new live rows).
+    locks (retry: the ids then resolve to the new live rows). `evidence` is what
+    a rule merge rested on (rules.py); the agent's is in its agent_runs row.
     """
     with conn.transaction():
         canonical = live_root(conn, canonical_id)
@@ -321,9 +323,17 @@ def merge(
 
         merge_id = conn.execute(
             """INSERT INTO org_merges (canonical_org_id, merged_org_id, confidence,
-                                       decision_source, agent_run_id, snapshot)
-               VALUES (%s, %s, %s, %s, %s, %s) RETURNING id""",
-            (canonical, other, confidence, source, agent_run_id, Jsonb(snapshot)),
+                                       decision_source, agent_run_id, snapshot, evidence)
+               VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id""",
+            (
+                canonical,
+                other,
+                confidence,
+                source,
+                agent_run_id,
+                Jsonb(snapshot),
+                Jsonb(evidence or []),
+            ),
         ).fetchone()[0]
     log.info("merged organization %s into %s (%s, merge %s)", other, canonical, source, merge_id)
     return merge_id

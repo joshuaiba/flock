@@ -143,8 +143,9 @@ def lookup_sam_entity(
 
     Returns legal business name, DBA name, UEI, CAGE code, physical address and the
     immediate and ultimate parent companies. This is the most authoritative source:
-    two rows with the same UEI are the same entity; different UEIs with a parent link
-    between them are parent and subsidiary, which are separate entities.
+    two rows with the same UEI are the same entity. Different UEIs can be one company
+    registered at several sites (same legal name), or a parent and its subsidiary
+    (different names, a parent link between them), which are separate entities.
 
     Pass exactly one of `uei` or `name`. Prefer `uei` whenever one is known: it is an
     exact match, while `name` is a partial match that can return several entities.

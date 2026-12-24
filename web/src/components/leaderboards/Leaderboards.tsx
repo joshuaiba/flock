@@ -57,7 +57,8 @@ export function Leaderboards({ base, first, record }: { base: View; first: Rows;
           basePath={BASE}
           window={view.window}
           tag={view.tag}
-          asOf={record.as_of}
+          asOf={view.tab === "topics" ? record.solicitations_as_of : record.as_of}
+          of={view.tab === "topics" ? "solicitation" : "award"}
           showTag={tab.usesTag}
           params={filterParams(view)}
         />

@@ -119,6 +119,14 @@ def _lookup(conn: psycopg.Connection, key: str) -> CachedResponse | None:
     return CachedResponse(status=status, body=body, from_cache=True)
 
 
+def cached(
+    conn: psycopg.Connection, method: str, url: str, *, params: dict[str, str] | None = None
+) -> CachedResponse | None:
+    """What the cache holds for this request, or None. Never sends anything."""
+    with conn.transaction():
+        return _lookup(conn, cache_key(method, url, dict(params or {})))
+
+
 def _log_request(conn: psycopg.Connection, host: str, key: str, quota: int | None) -> int | None:
     """Record one outgoing request; None (nothing recorded) if the quota is used up."""
     with conn.transaction():

@@ -123,6 +123,26 @@ def test_run_exits_2_when_every_agent_run_failed(db, capsys, monkeypatch):
     assert count(db, "org_merges") == 0 and merged_into(db, mfc) is None
 
 
+def test_run_exits_2_when_a_rejected_key_stopped_it_at_the_first_pair(db, capsys):
+    """Many pairs, one failure, nothing decided: that is a failed step, not a quiet one."""
+    from pydantic_ai.exceptions import ModelHTTPError
+    from pydantic_ai.models.function import FunctionModel
+
+    for name in ("Skydio", "Teal Drones", "Saronic Technologies"):
+        org(db, f"{name} Inc"), org(db, f"{name}, Inc.")
+    db.commit()
+    requests = []
+
+    def respond(messages, info):
+        requests.append(1)
+        raise ModelHTTPError(401, "claude-sonnet-5-5", {"error": {"message": "invalid x-api-key"}})
+
+    code, _, err = run_cli(db, ["run"], model=FunctionModel(respond))
+    st = json.loads(capsys.readouterr().out)
+    assert st["candidates"] == 3 and st["failed"] == len(requests) == 1
+    assert code == cli.EXIT_ALL_FAILED and "API key rejected (HTTP 401)" in err
+
+
 def test_run_over_the_monthly_budget_skips_the_agent_and_exits_0(db, capsys, monkeypatch):
     from datetime import UTC, datetime
 

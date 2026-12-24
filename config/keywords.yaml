@@ -31,6 +31,72 @@ usaspending:
   - loitering munition
   - remotely piloted
   - collaborative combat aircraft
+  # Programs whose orders name the system and nothing else: "MQ-25 EMD"
+  # ($1.9B), "TRITON SUSTAINING AND ENGINEERING", "COYOTE INTERCEPTORS",
+  # "MISTRAL HERO-120 ALL-UP ROUND". This is how the primes' uncrewed work is
+  # reached without fetching everything they sell. Each term was run against
+  # the live API on 2026-12-24 (DoD contracts active since 2017-09): a word
+  # alone where it is specific, a phrase where it is not. Left out as too
+  # loose: COYOTE (2,440 contracts, mostly place names), TRITON (1,480), TITAN
+  # (7,565), GARC (1,212, matches Garcia), CCA (2,037), MAVEN (2,143), PUMA
+  # (1,219), RAVEN, LUCAS, VALKYRIE, ORCA, REPLICATOR (port replicators),
+  # STINGRAY, MTRS (meters). Zero hits: MQ-28, YFQ-42A, YFQ-44A, GHOST BAT,
+  # GHOST SHARK, PHOENIX GHOST. Those programs are bought through other
+  # transaction agreements or under other names, and USAspending carries no OTAs.
+  - MQ-9
+  - MQ-1C
+  - Gray Eagle
+  - Reaper
+  - Predator
+  - MQ-25
+  - RQ-4
+  - Global Hawk
+  - MQ-4C
+  - Triton sustaining
+  - MQ-8
+  - Fire Scout
+  - RQ-21
+  - ScanEagle
+  - TUAS
+  - FTUAS
+  - JUMP 20
+  - Skyborg
+  - LongShot
+  - launched effects
+  - V-BAT
+  - Hivemind
+  - Black Hornet
+  - XQ-58
+  - aerial target
+  - BQM-167
+  - BQM-177
+  - BQM-34
+  - Switchblade
+  - Altius
+  - LMAMS
+  - HERO-120
+  - Golden Horde
+  - Coyote interceptors
+  - Coyote block
+  - KURFS
+  - FS-LIDS
+  - M-LIDS
+  - Dronebuster
+  - XLUUV
+  - Knifefish
+  - Lionfish
+  - Snakehead
+  - MK 18 MOD 2
+  - REMUS
+  - Razorback
+  - Sea Hunter
+  - Manta Ray
+  - Barracuda development
+  - SMET
+  - PackBot
+  - robotic combat vehicle
+  - Titan Advanced
+  - Maven Smart System
 
 # Companies whose business is uncrewed and autonomous systems. Their DoD awards
 # and contract vehicles are fetched whatever the description says, because the
@@ -46,8 +112,19 @@ usaspending:
 # 2026-12-05 for what it returns; keep them specific. Terms that proved too
 # loose and are left out: KRATOS (814 contracts, mostly training and turbines;
 # KRATOS UNMANNED is the drone unit), XTEND, CX2, MERLIN, SNC, REGENT.
-# Diversified primes (Northrop, Textron, QinetiQ, CACI) are left to the
-# keywords: their drone work says "unmanned" or "UAS".
+# Diversified primes (Northrop, Lockheed, Boeing, RTX, L3Harris, QinetiQ, CACI)
+# are left to the keywords: whole aircraft and missile programs are not
+# autonomy, and fetching all they sell would be tens of thousands of contracts.
+#
+# Added 2026-12-24, with what each returns: TEXTRON SYSTEMS (Shadow, Aerosonde
+# and the CUSV, but also landing craft, which the classifier drops), PALANTIR
+# (~100; Maven and TITAN beside plain data software), NAVMAR (TigerShark),
+# REMOTELY PILOTED SOLUTIONS (orders that read "BIG SAFARI"), and builders whose
+# orders are terse. Returning nothing under these names, so left out:
+# BLACKSEA TECHNOLOGIES (its GARC boats are bought from Maritime Applied
+# Physics), METAL SHARK, PLATFORM AEROSPACE, EDGE AUTONOMY, D-FEND, SWARM AERO,
+# BLUE WATER AUTONOMY, CHAOS INDUSTRIES. Too loose: GENERAL ATOMICS (carrier
+# catapults and more), ULTRA ELECTRONICS, UVISION, MICRO SYSTEMS.
 usaspending_recipients:
   - ANDURIL
   - AREA-I
@@ -107,3 +184,21 @@ usaspending_recipients:
   - RELIABLE ROBOTICS
   - XWING
   - PYKA
+  - TEXTRON SYSTEMS
+  - PALANTIR
+  - NAVMAR
+  - REMOTELY PILOTED SOLUTIONS
+  - ARCTURUS UAV
+  - AURORA FLIGHT SCIENCES
+  - MARITIME APPLIED PHYSICS
+  - SPEKTREWORKS
+  - KRAUS HAMDANI
+  - SEASATELLITES
+  - TOMAHAWK ROBOTICS
+  - FLIGHTWAVE
+  - DRONESHIELD
+  - PICOGRID
+  - ALLEN CONTROL SYSTEMS
+  - ELROY AIR
+  - YATES ELECTROSPACE
+  - VATN SYSTEMS

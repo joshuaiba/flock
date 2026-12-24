@@ -119,7 +119,7 @@ def summary(conn: psycopg.Connection) -> dict:
     row = _one(
         conn,
         """
-        SELECT m.as_of, m.sample,
+        SELECT m.as_of, m.opps_as_of, m.sample,
                COALESCE(f.awards, 0) AS awards_30d, COALESCE(f.amount, 0) AS amount_30d,
                COALESCE(s.open, 0) AS open_opportunities,
                (SELECT count(*) FROM signal_awards) AS awards_total,
@@ -142,6 +142,7 @@ def summary(conn: psycopg.Connection) -> dict:
         "open_opportunities": row["open_opportunities"],
         "updated_at": row["updated_at"],
         "as_of": row["as_of"],
+        "solicitations_as_of": row["opps_as_of"],
         "sample": bool(row["sample"]),
     }
 
@@ -432,12 +433,14 @@ def search(conn: psycopg.Connection, q: str, limit: int = 12) -> list[dict]:
 
 
 def digest(conn: psycopg.Connection) -> dict:
-    """The last seven days against the seven before, for the field report.
+    """The last seven days against the seven before, for the field report: of
+    the award record, and for solicitations of theirs, which is more current.
 
     Read from the signal views, with the 7-day window: the same rows and the
     same as-of date as the dashboard, so the two never disagree."""
-    meta = _one(conn, "SELECT as_of FROM signal_meta")
+    meta = _one(conn, "SELECT as_of, opps_as_of FROM signal_meta")
     today = meta["as_of"]
+    opps_today = meta["opps_as_of"]
     start = today - timedelta(days=6)
     week = _one(
         conn,
@@ -447,14 +450,18 @@ def digest(conn: psycopg.Connection) -> dict:
     top = _rows(
         conn,
         """
-        SELECT a.id, a.amount, a.day, a.description, a.tags, a.url,
+        SELECT a.id, m.amount, m.day, a.description, a.tags, a.url,
                o.id AS org_id, o.canonical_name AS org_name,
                ag.id AS agency_id, ag.canonical_name AS agency_name
-        FROM signal_awards a
+        FROM (
+            SELECT award_id, sum(amount) AS amount, max(day) AS day FROM signal_obligations
+            WHERE day >= %(start)s AND day <= %(today)s GROUP BY award_id
+        ) m
+        JOIN signal_awards a ON a.id = m.award_id
         LEFT JOIN organizations o ON o.id = a.recipient_id
         LEFT JOIN organizations ag ON ag.id = a.agency_id
-        WHERE a.day >= %(start)s AND a.day <= %(today)s AND a.amount IS NOT NULL
-        ORDER BY a.amount DESC, a.id LIMIT 5
+        WHERE a.amount IS NOT NULL
+        ORDER BY m.amount DESC, a.id LIMIT 5
         """,
         start=start,
         today=today,
@@ -487,8 +494,8 @@ def digest(conn: psycopg.Connection) -> dict:
         WHERE o.day >= %(start)s AND o.day <= %(today)s
         ORDER BY o.day DESC, o.id DESC LIMIT 5
         """,
-        start=start,
-        today=today,
+        start=opps_today - timedelta(days=6),
+        today=opps_today,
     )
     closing = _rows(
         conn,
@@ -499,7 +506,7 @@ def digest(conn: psycopg.Connection) -> dict:
         WHERE o.closes_at::date > %(today)s AND o.closes_at::date <= %(today)s::date + 14
         ORDER BY o.closes_at LIMIT 4
         """,
-        today=today,
+        today=opps_today,
     )
     for r in top:
         r["amount"] = _money(r["amount"])
@@ -508,6 +515,7 @@ def digest(conn: psycopg.Connection) -> dict:
     return {
         "week_of": start,
         "through": today,
+        "solicitations_through": opps_today,
         "awards": week["awards"],
         "amount": _money(week["amount"]),
         "prev_awards": week["prev_awards"],

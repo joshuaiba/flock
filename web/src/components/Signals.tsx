@@ -246,9 +246,10 @@ export function StageTrack({
 }
 
 /** "Data through Aug 19, 2026 · refreshed Nov 22 · sample data": the line
- *  every signals page carries. The date is `as_of`, the day of the newest
- *  award or solicitation on record, which is the day every window on the page
- *  ends on. It is not today: the sources publish contracts weeks to months
+ *  every signals page carries. The date is `as_of`, the newest day on
+ *  record that an award was signed or paid, which is the day every award
+ *  window on the page ends on. Solicitations are published at once, so their
+ *  last day is named too when it is later. It is not today: the sources publish contracts weeks to months
  *  after signing. So the line never says "as of", which reads as today, and
  *  when the numbers were computed on a later day it says that too, so an old
  *  date is not taken for a site that stopped updating. */
@@ -256,16 +257,18 @@ export function AsOf({
   env,
   className = "",
 }: {
-  env: Pick<Envelope, "as_of" | "sample"> & Partial<Pick<Envelope, "refreshed_at">>;
+  env: Pick<Envelope, "as_of" | "sample"> & Partial<Pick<Envelope, "refreshed_at" | "solicitations_as_of">>;
   className?: string;
 }) {
   const refreshed = env.refreshed_at?.slice(0, 10);
+  const asked = env.solicitations_as_of;
   return (
     <p
       className={`text-muted ${className}`}
-      title="Every window on this page ends on this day: the newest award or solicitation on record. Sources publish contracts weeks to months after they are signed."
+      title="Award figures end on this day: the newest on record that an award was signed or paid. USAspending publishes Defense contracts about 90 days late. Solicitations are published at once, so their figures end on the newest solicitation."
     >
       Data through {day(env.as_of)}
+      {asked && asked > env.as_of && ` · solicitations through ${endDay(asked)}`}
       {refreshed && refreshed > env.as_of && ` · refreshed ${endDay(refreshed)}`}
       {env.sample && " · sample data"}
     </p>

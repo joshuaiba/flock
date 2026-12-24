@@ -1,5 +1,10 @@
 """RSS discover -> fetch article HTML -> raw snapshot -> split -> llm.extract -> load.
 
+Announced values are contract ceilings and face values, not obligations, so
+they are stored in announced_awards (migrations/013), never in `awards`, where
+they would be added to obligated dollars and again when USAspending publishes
+the same contract.
+
     uv run python -m pipeline.sources.dod_contracts.run [--max-articles N] [--no-load]
 
 Exits 2 if articles were found but none could be fetched (e.g. all 403),
@@ -18,9 +23,11 @@ from pipeline import raw, stats
 from pipeline.agents import costs, run_log, tracing
 from pipeline.db import connect
 from pipeline.extract import llm
-from pipeline.extract.contract_announcement import INSTRUCTIONS, ContractAnnouncement
 from pipeline.http import PoliteClient
-from pipeline.load.postgres import load_awards
+from pipeline.load.postgres import LoadStats
+from pipeline.sources.announced import facts, load
+from pipeline.sources.announced.normalize import DodParagraph, Origin
+from pipeline.sources.announced.run import extract_texts, hash_texts
 from pipeline.sources.dod_contracts import fetch, normalize
 
 log = logging.getLogger(__name__)
@@ -28,7 +35,7 @@ log = logging.getLogger(__name__)
 
 def loaded_article_ids(conn) -> set[str]:
     rows = conn.execute(
-        "SELECT DISTINCT split_part(source_id, ':', 1) FROM awards WHERE source = %s",
+        "SELECT source_id FROM announced_articles WHERE source = %s AND text_hash <> ''",
         (fetch.SOURCE,),
     )
     return {r[0] for r in rows}
@@ -86,67 +93,53 @@ def fetch_lines(skip: set[str], max_articles: int, counts: Counter) -> list[dict
     return lines
 
 
-def extract_awards(lines: list[dict], existing: dict[str, tuple], counts: Counter) -> list:
-    """Awards for every paragraph of every article, extracted or reused.
-
-    If the model's quota or credit runs out part-way (provider.exhausted),
-    extraction stops and counts["extractions.stopped"] is set. The article
-    being read is dropped whole rather than loaded with paragraphs missing:
-    an article with any award loaded counts as done (loaded_article_ids), so
-    a partial one would never be finished. It and the articles after it are
-    picked up by a later run.
-    """
+def load_articles(conn, lines: list[dict], counts: Counter) -> dict:
+    """Extract and store each article. If the model's quota or credit runs out
+    part-way, the article being read is dropped whole and left, with those
+    after it, for a later run."""
+    done, stored = loaded_article_ids(conn), LoadStats()
+    orgs = load.OrgIndex(conn)
+    # The SELECTs above opened a transaction. End it, or everything below would
+    # only be savepoints inside it and be discarded on close().
+    conn.commit()
+    out: dict = {}
     provider = None
-    awards = []
     for line in lines:
-        announced = date.fromisoformat(line["announced_on"]) if line["announced_on"] else None
-        article_awards = []
-        for para in normalize.split_paragraphs(line["html"]):
-            counts["paragraphs"] += 1
-            source_id = f"{line['article_id']}:{para.index}"
-            prior = existing.get(source_id)
-            if prior and prior[0] == para.text and prior[1] is not None:
-                extraction, model = ContractAnnouncement.model_validate(prior[1]), prior[2]
-                counts["extractions.cached"] += 1
-            else:
-                provider = provider or llm.get_provider()
-                try:
-                    extraction = llm.extract(
-                        para.text,
-                        ContractAnnouncement,
-                        instructions=INSTRUCTIONS,
-                        provider=provider,
-                        input_ref=f"{fetch.SOURCE}:{source_id}",
-                    )
-                except Exception as e:  # one bad paragraph shouldn't sink the day
-                    log.error("extraction failed for %s: %s", source_id, e)
-                    counts["extractions.failed"] += 1
-                    if provider.exhausted:
-                        break
-                    continue
-                model = provider.name
-                counts["extractions.new"] += 1
-            article_awards.append(
-                normalize.to_award(
-                    article_id=line["article_id"],
-                    url=line["url"],
-                    announced_on=announced,
-                    fetched_at=datetime.fromisoformat(line["fetched_at"]),
-                    paragraph=para,
-                    extraction=extraction,
-                    model=model,
-                )
-            )
-        if provider is not None and provider.exhausted:
-            log.error(
-                "model %s; stopping extraction at article %s",
-                provider.exhausted_reason,
-                line["article_id"],
-            )
-            counts["extractions.stopped"] = 1
+        if line["article_id"] in done:
+            continue
+        texts = [
+            DodParagraph(text=p.text, section=p.section)
+            for p in normalize.split_paragraphs(line["html"])
+        ]
+        counts["paragraphs"] += len(texts)
+        texts = [t for t in texts if facts.might_matter(t.text)]
+        provider = provider or llm.get_provider()
+        origin = Origin(
+            source=fetch.SOURCE,
+            article_key=line["article_id"],
+            url=line["url"],
+            title=line["title"],
+            publisher="Department of War",
+            published_on=date.fromisoformat(line["announced_on"] or line["fetched_at"][:10]),
+            fetched_at=datetime.fromisoformat(line["fetched_at"]),
+            model=provider.name,
+        )
+        with run_log.bind(conn):
+            awards, complete = extract_texts(texts, origin, provider, counts)
+        if provider.exhausted:
+            out["stopped"] = f"model {provider.exhausted_reason}"
             break
-        awards.extend(article_awards)
-    return awards
+        load.load_article(
+            conn,
+            origin,
+            awards,
+            text_hash=hash_texts(texts),
+            complete=complete,
+            orgs=orgs,
+            stats=stored,
+        )
+        conn.commit()
+    return {**out, **stored, **load.reconcile(conn)}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -180,24 +173,8 @@ def main(argv: list[str] | None = None) -> int:
             # articles are not marked loaded and a later run picks them up.
             out["over_budget"] = blocked
         elif conn:
-            existing = {
-                r[0]: r[1:]
-                for r in conn.execute(
-                    "SELECT source_id, raw_text, extraction, extraction_model FROM awards"
-                    " WHERE source = %s AND split_part(source_id, ':', 1) = ANY(%s)",
-                    (fetch.SOURCE, [ln["article_id"] for ln in lines]),
-                )
-            }
-            # The SELECTs above opened a transaction. End it, or everything below
-            # would only be savepoints inside it and be discarded on close():
-            # each agent_runs row and the load must commit on their own.
-            conn.commit()
-            with run_log.bind(conn):
-                awards = extract_awards(lines, existing, counts)
+            out.update(load_articles(conn, lines, counts))
             out.update(counts)
-            if counts["extractions.stopped"]:
-                out["stopped"] = f"model {llm.get_provider().exhausted_reason}"
-            out.update(load_awards(conn, awards))
             conn.commit()
     finally:
         if conn:

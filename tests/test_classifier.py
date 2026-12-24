@@ -31,9 +31,9 @@ def oracle(examples):
 def test_eval_set_is_valid():
     examples = eval_classifier.load(eval_classifier.DEFAULT_PATH)
     tax = classifier.load_taxonomy()
-    assert len(examples) == 20
-    assert len({ex["id"] for ex in examples}) == 20
-    assert 0 < sum(ex["is_autonomy"] for ex in examples) < 20
+    assert len(examples) == 66
+    assert len({ex["id"] for ex in examples}) == 66
+    assert 0 < sum(ex["is_autonomy"] for ex in examples) < 66
     for ex in examples:
         assert set(ex["tags"]) <= set(tax.tags), ex["id"]
         assert bool(ex["tags"]) == ex["is_autonomy"], ex["id"]
@@ -133,7 +133,8 @@ def test_classifier_instructions_are_marked_for_prompt_caching():
     )
     classifier.classify("OFFICE CHAIRS", provider=p)
     _, info = p.calls[0]
-    assert info.model_settings == llm.CACHE_INSTRUCTIONS == {"anthropic_cache_instructions": True}
+    assert llm.CACHE_INSTRUCTIONS == {"anthropic_cache_instructions": True}
+    assert info.model_settings == {**llm.CACHE_INSTRUCTIONS, "timeout": llm.REQUEST_TIMEOUT}
 
     class Thing(BaseModel):
         name: str
@@ -193,7 +194,7 @@ def test_eval_main_reports_scores_tokens_and_cost(capsys):
     text = capsys.readouterr().out
     expected = (haiku.input_tokens * 0.10 + haiku.output_tokens * 0.50) / 1e6
     assert "model=anthropic:claude-haiku-5-5" in text and f"estimated ${expected:.4f}" in text
-    assert f"{haiku.input_tokens} in + {haiku.output_tokens} out over 20 requests" in text
+    assert f"{haiku.input_tokens} in + {haiku.output_tokens} out over 66 requests" in text
 
 
 def test_score_counts_errors():
@@ -356,7 +357,7 @@ def test_run_is_skipped_cleanly_when_over_the_monthly_budget(db, monkeypatch, ca
 
     # main() exits normally (the CI step succeeds) and the reason reaches the job summary.
     monkeypatch.setattr(classifier, "connect", lambda: contextlib.nullcontext(db))
-    assert classifier.main([]) is None
+    assert classifier.main([]) == 0
     emitted = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert emitted["step"] == "classifier" and "budget $2.00" in emitted["over_budget"]
 
@@ -384,7 +385,7 @@ def test_main_configures_tracing(monkeypatch):
     monkeypatch.setattr(tracing, "configure_tracing", lambda: calls.append("tracing") or False)
     monkeypatch.setattr(classifier, "connect", lambda: contextlib.nullcontext(object()))
     monkeypatch.setattr(
-        classifier, "run", lambda conn, limit, shard: calls.append("run") or {"candidates": 0}
+        classifier, "run", lambda conn, **options: calls.append("run") or {"candidates": 0}
     )
     classifier.main(["--limit", "1"])
     assert calls == ["tracing", "run"]
@@ -426,13 +427,13 @@ def test_an_award_is_read_with_its_recipient_and_the_largest_go_first(db):
     seen.clear()
     classifier.run(db, limit=2, provider=p)
     assert [t.rsplit("\n", 1)[-1] for t in seen] == ["ANDURIL ENTERPRISE CONTRACT", "SPARE PARTS"]
-    # A renamed recipient changes what the model read, so those are judged again.
+    # A renamed recipient (a merge does that) is the same work: nothing is judged again.
     db.execute("DELETE FROM classifications")
     classifier.run(db, limit=10, provider=p)
     db.execute(
         "UPDATE organizations SET canonical_name = 'Anduril Industries' WHERE id = %s", (org,)
     )
-    assert classifier.run(db, limit=10, provider=p)["candidates"] == 3
+    assert classifier.run(db, limit=10, provider=p)["candidates"] == 0
 
 
 @pytest.mark.db
@@ -492,13 +493,249 @@ def test_workers_split_the_limit_over_processes(monkeypatch, capsys):
     monkeypatch.setattr(
         classifier,
         "_run_shard",
-        lambda limit, shard: asked.append((limit, shard)) or {"candidates": limit, "failed": 0},
+        lambda limit, shard, options: (
+            asked.append((limit, shard, options["max_usd"])) or {"candidates": limit, "failed": 0}
+        ),
     )
-    classifier.main(["--limit", "10", "--workers", "4"])
-    assert asked == [("pool", 4, "spawn"), (3, (0, 4)), (3, (1, 4)), (3, (2, 4)), (3, (3, 4))]
+    classifier.main(["--limit", "10", "--workers", "4", "--max-usd", "2"])
+    assert asked == [("pool", 4, "spawn"), *((3, (i, 4), 0.5) for i in range(4))]
     assert json.loads(capsys.readouterr().out) == {
         "step": "classifier",
         "candidates": 12,
         "failed": 0,
         "workers": 4,
     }
+
+
+def _rejecting_provider(requests):
+    """Claude with a key the API refuses, as in the nightlies of December 2026."""
+    from pydantic_ai.exceptions import ModelHTTPError
+    from pydantic_ai.models.function import FunctionModel
+
+    def respond(messages, info):
+        requests.append(1)
+        raise ModelHTTPError(
+            401,
+            "claude-haiku-5-5",
+            {
+                "type": "error",
+                "error": {"type": "authentication_error", "message": "invalid x-api-key"},
+            },
+        )
+
+    return llm.Provider(
+        name="anthropic:claude-haiku-5-5",
+        model=FunctionModel(respond),
+        min_interval=0.0,
+        sleep=lambda s: None,
+    )
+
+
+@pytest.mark.db
+def test_a_rejected_key_stops_the_pass_and_fails_the_step(db, monkeypatch, capsys):
+    db.execute("""INSERT INTO awards (description, source, source_id)
+                  SELECT 'DRONE ' || n, 't', n::text FROM generate_series(1, 30) n""")
+    db.commit()
+    requests = []
+    monkeypatch.setattr(classifier, "connect", lambda: contextlib.nullcontext(db))
+    monkeypatch.setattr(llm, "get_provider", lambda: _rejecting_provider(requests))
+    assert classifier.main([]) == classifier.EXIT_ALL_FAILED
+    assert len(requests) == 1  # not 30
+    emitted = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert emitted["candidates"] == 30 and emitted["attempted"] == emitted["failed"] == 1
+    assert emitted["stopped"] == "model API key rejected (HTTP 401)"
+
+
+@pytest.mark.db
+def test_a_rejected_key_carries_on_with_the_fallback(db):
+    db.execute("""INSERT INTO awards (description, source, source_id)
+                  SELECT 'DRONE ' || n, 't', n::text FROM generate_series(1, 5) n""")
+    db.commit()
+    requests = []
+    p = _rejecting_provider(requests)
+    p.fallback = FakeProvider(
+        lambda prompt, info: {
+            "is_autonomy": True,
+            "tags": ["uas"],
+            "confidence": 0.9,
+            "rationale": "drone",
+        },
+        name="gemini:gemini-3.8-flash",
+    )
+    out = classifier.run(db, limit=10, provider=p)
+    assert len(requests) == 1 and out["positive"] == 5 and out["failed"] == 0
+    assert out["fell_back"].startswith("anthropic:claude-haiku-5-5 unusable (API key rejected")
+    assert not classifier.all_failed(out)
+    # Each verdict names the model that gave it, and the refused call is on record.
+    assert db.execute("SELECT DISTINCT model FROM classifications").fetchall() == [
+        ("gemini:gemini-3.8-flash",)
+    ]
+    assert db.execute(
+        "SELECT model, status, count(*) FROM agent_runs GROUP BY 1, 2 ORDER BY 1"
+    ).fetchall() == [
+        ("anthropic:claude-haiku-5-5", "failed", 1),
+        ("gemini:gemini-3.8-flash", "ok", 5),
+    ]
+
+
+def test_all_failed_needs_an_attempt():
+    assert classifier.all_failed({"candidates": 9, "attempted": 1, "failed": 1})
+    assert not classifier.all_failed({"candidates": 9, "attempted": 9, "failed": 8})
+    assert not classifier.all_failed({"candidates": 0, "attempted": 0, "failed": 0})
+    assert not classifier.all_failed({"candidates": 0, "failed": 0, "over_budget": "spent"})
+
+
+VEHICLE = "CONT_IDV_H9240222D0001_9700"
+
+
+def _orders(db):
+    """A counter-drone vehicle, a construction vehicle, and orders under each."""
+    (org,) = db.execute(
+        "INSERT INTO organizations (canonical_name, kind, source, source_id)"
+        " VALUES ('ANDURIL INDUSTRIES, INC.', 'company', 't', 'o') RETURNING id"
+    ).fetchone()
+    db.execute(
+        """INSERT INTO awards (description, amount, kind, recipient_id, source, source_id) VALUES
+           ('PURCHASE SIP CUXS  SYSTEMS AND/OR SPARES', NULL, 'vehicle', %(o)s, 'usaspending',
+            'CONT_IDV_H9240222D0001_9700'),
+           ('GENERAL CONSTRUCTION', NULL, 'vehicle', %(o)s, 'usaspending',
+            'CONT_IDV_N6945020D0001_9700'),
+           ('CPU HARDWARE', 34663020, 'award', %(o)s, 'usaspending',
+            'CONT_AWD_H9240222F0028_9700_H9240222D0001_9700'),
+           ('SIP TO 9', 2000, 'award', %(o)s, 'usaspending',
+            'CONT_AWD_H9240222F0099_9700_H9240222D0001_9700'),
+           ('ROOF REPAIR', 2000, 'award', %(o)s, 'usaspending',
+            'CONT_AWD_N6945020F0001_9700_N6945020D0001_9700'),
+           ('SBIR PHASE III', 33586934, 'award', %(o)s, 'usaspending',
+            'CONT_AWD_FA882321C0002_9700_-NONE-_-NONE-')""",
+        {"o": org},
+    )
+    db.commit()
+
+
+@pytest.mark.db
+def test_an_order_is_read_with_the_vehicle_it_was_placed_under(db):
+    _orders(db)
+    texts = {body: text for _, _, text, body in classifier.candidates(db, limit=10)}
+    assert texts["CPU HARDWARE"] == (
+        "Recipient: ANDURIL INDUSTRIES, INC.\n"
+        "Ordered under: PURCHASE SIP CUXS SYSTEMS AND/OR SPARES\nCPU HARDWARE"
+    )
+    assert texts["SBIR PHASE III"] == "Recipient: ANDURIL INDUSTRIES, INC.\nSBIR PHASE III"
+
+
+@pytest.mark.db
+def test_recheck_takes_only_verdicts_the_context_could_change(db):
+    _orders(db)
+    # Judged before there was any context, as every award in production was.
+    before = classifier.CANDIDATES_SQL
+    assert "Ordered under" in before
+    seen = []
+
+    def respond(prompt, info):
+        text = text_of(prompt)
+        seen.append(text)
+        kept = "CUXS" in text
+        return {
+            "is_autonomy": kept,
+            "tags": ["counter-uas"] if kept else [],
+            "confidence": 0.9,
+            "rationale": "r",
+        }
+
+    p = FakeProvider(respond)
+    classifier.run(db, limit=10, provider=p)
+    db.execute(
+        """UPDATE classifications c SET is_autonomy = false, tags = '{}', text_hash = md5('old')
+           FROM awards a WHERE a.id = c.entity_id AND a.kind = 'award'"""
+    )
+    db.execute(
+        "DELETE FROM taggings g USING awards a WHERE a.id = g.entity_id AND a.kind = 'award'"
+    )
+    db.commit()
+    seen.clear()
+
+    assert classifier.run(db, limit=10, provider=p)["candidates"] == 0  # the nightly leaves them
+    out = classifier.run(db, limit=10, provider=p, recheck=True)
+    # Largest first; the small order because its vehicle was kept. Not the roof (small, and
+    # its vehicle was rejected), nor the SBIR award (nothing more is known about it).
+    assert [t.rsplit("\n", 1)[-1] for t in seen] == ["CPU HARDWARE", "SIP TO 9"]
+    assert out["turned_on"] == 2 and out["turned_off"] == 0
+    assert classifier.run(db, limit=10, provider=p, recheck=True)["candidates"] == 0  # once
+
+    # Context found later makes the SBIR award worth another look.
+    db.execute(
+        "INSERT INTO award_context (award_id, psc) SELECT id, 'RADAR EQUIPMENT' FROM awards"
+        " WHERE description = 'SBIR PHASE III'"
+    )
+    (row,) = classifier.candidates(db, limit=10, recheck=True)
+    assert "Product or service: RADAR EQUIPMENT\nSBIR PHASE III" in row[2]
+    assert classifier.candidates(db, limit=10, recheck=True, min_amount=1e9) == []
+    # Defense Logistics files jet parts under UNMANNED AIRCRAFT: its codes are not shown.
+    db.execute(
+        "UPDATE awards SET description = '8505323388!SUPPORT',"
+        " source_id = 'CONT_AWD_SPRPA118F0003_9700_-NONE-_-NONE-'"
+        " WHERE description = 'SBIR PHASE III'"
+    )
+    (text,) = [t for _, _, t, b in classifier.candidates(db, limit=10) if b.endswith("!SUPPORT")]
+    assert "RADAR" not in text
+
+
+@pytest.mark.db
+def test_a_pass_stops_at_its_own_spending_limit(db, monkeypatch):
+    db.execute("""INSERT INTO awards (description, source, source_id)
+                  SELECT 'DRONE ' || n, 't', n::text FROM generate_series(1, 5) n""")
+    db.commit()
+    monkeypatch.setattr(classifier, "_spent", lambda provider: 0.01 * len(provider.calls))
+    p = FakeProvider(
+        lambda prompt, info: {
+            "is_autonomy": False,
+            "tags": [],
+            "confidence": 0.9,
+            "rationale": "r",
+        }
+    )
+    out = classifier.run(db, limit=10, provider=p, max_usd=0.02)
+    assert len(p.calls) == 2 and "limit of $0.02" in out["stopped"]
+    assert not classifier.all_failed(out)
+
+
+@pytest.mark.db
+def test_dry_run_prices_the_pass_without_a_call(db, monkeypatch, capsys):
+    _orders(db)
+    monkeypatch.setattr(classifier, "connect", lambda: contextlib.nullcontext(db))
+    monkeypatch.setattr(llm, "get_provider", lambda: pytest.fail("no model in a dry run"))
+    assert classifier.main(["--dry-run"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["candidates"] == 6 and out["cost_usd"]["anthropic:claude-haiku-5-5"] >= 0
+
+
+@pytest.mark.parametrize(
+    "out, fails",
+    [
+        ({"attempted": 1, "failed": 1, "stopped": "model API key rejected (HTTP 401)"}, True),
+        ({"attempted": 9, "failed": 1, "stopped": "model credit balance too low"}, False),
+        ({"attempted": 9, "failed": 0, "fell_back": "claude unusable"}, False),
+        # The free Gemini tier allows 20 calls a day: a stand-in that ran dry is no cure.
+        (
+            {
+                "attempted": 21,
+                "failed": 1,
+                "fell_back": "claude unusable",
+                "stopped": "model daily quota exhausted",
+            },
+            True,
+        ),
+        (
+            {
+                "attempted": 9,
+                "failed": 0,
+                "fell_back": "claude unusable",
+                "stopped": "this pass's limit of $1 is reached",
+            },
+            False,
+        ),
+    ],
+)
+def test_when_the_step_fails(out, fails):
+    assert bool(classifier.needs_attention(out)) is fails

@@ -28,6 +28,11 @@ on:
         description: "Max contract vehicles whose ceilings are looked up this run (default 500)"
         required: false
         default: ""
+      catch_up:
+        description: "One-time catch-up: 120 days of announcements and solicitations, a full recheck of old verdicts, and company merges the agent alone had ruled out"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -55,6 +60,9 @@ jobs:
       FLOCK_CONTACT: ${{ vars.FLOCK_CONTACT }}
       EXTRACT_MODEL: ${{ vars.EXTRACT_MODEL }}
       RESOLVE_MODEL: ${{ vars.RESOLVE_MODEL }}
+      # "false" stops the LLM steps from turning to the other provider when the
+      # chosen one refuses its key or runs out of credit.
+      LLM_FALLBACK: ${{ vars.LLM_FALLBACK }}
       LLM_MIN_INTERVAL: ${{ inputs.llm_min_interval || vars.LLM_MIN_INTERVAL }}
       # Estimated dollars per UTC month; at the budget the LLM passes are
       # skipped (the steps still succeed) and the job summary says so.
@@ -96,6 +104,32 @@ jobs:
         continue-on-error: true
         run: uv run --no-sync python -m pipeline.sources.dod_contracts.run
 
+      # Solicitations and award notices from SAM.gov's daily public file. No key.
+      - name: SAM.gov notices
+        id: sam_opportunities
+        continue-on-error: true
+        run: >-
+          uv run --no-sync python -m pipeline.sources.sam_opportunities.run
+          ${{ inputs.catch_up && '--catch-up' || '' }}
+
+      # Contracts as they are announced, months before USAspending has them.
+      # Kept apart from awards and never added to a total. Articles already read
+      # are skipped, so a run cut short by --max-calls is finished by the next.
+      - name: Announced awards
+        id: announced
+        continue-on-error: true
+        run: >-
+          uv run --no-sync python -m pipeline.sources.announced.run
+          ${{ inputs.catch_up && '--catch-up --max-calls 1000' || '--max-calls 200' }}
+
+      # What each award was ordered under, for the classifier to read. No model.
+      - name: Award context
+        id: award_context
+        continue-on-error: true
+        run: >-
+          uv run --no-sync python -m pipeline.extract.context
+          --limit ${{ inputs.catch_up && '5000' || inputs.classify_limit || '1000' }}
+
       - name: Autonomy classifier
         id: classifier
         continue-on-error: true
@@ -106,6 +140,26 @@ jobs:
           uv run --no-sync python -m pipeline.extract.classifier
           --limit "$CLASSIFY_LIMIT" --workers "$CLASSIFY_WORKERS"
 
+      # Verdicts given before the classifier was shown an award's context.
+      - name: Recheck old verdicts
+        id: recheck
+        continue-on-error: true
+        env:
+          CLASSIFY_WORKERS: ${{ inputs.classify_workers || '1' }}
+        run: >-
+          uv run --no-sync python -m pipeline.extract.classifier --recheck
+          --workers "$CLASSIFY_WORKERS"
+          ${{ inputs.catch_up && '--limit 3000 --max-usd 3' || '--limit 200 --max-usd 0.50' }}
+
+      # Every action on the awards the classifier kept, each with its own date
+      # and dollars, so a window counts money when it was obligated.
+      - name: Award transactions
+        id: transactions
+        continue-on-error: true
+        run: >-
+          uv run --no-sync python -m pipeline.sources.usaspending.transactions
+          --max-minutes ${{ inputs.catch_up && '120' || '30' }}
+
       # Ceilings and orders-to-date for the contract vehicles the classifier
       # kept: two requests each to USAspending's award-detail pages. Non-blocking.
       - name: Contract vehicles
@@ -115,9 +169,18 @@ jobs:
           VEHICLE_LIMIT: ${{ inputs.vehicle_limit || '500' }}
         run: uv run --no-sync python -m pipeline.sources.usaspending.vehicles --limit "$VEHICLE_LIMIT"
 
-      # Non-blocking: it is new and depends on optional SAM.gov access. Only
-      # high-confidence merges are applied; the rest wait in pending_merges
-      # for `python -m pipeline.resolve review`.
+      # `resolve run` applies these rules too, but never against the agent's own
+      # "different" verdicts; the catch-up clears those given under an old prompt.
+      - name: Merge split companies (catch-up)
+        id: rules
+        if: inputs.catch_up
+        continue-on-error: true
+        run: >-
+          uv run --no-sync python -m pipeline.resolve rules
+          --max-lookups 500 --override-agent-non-matches
+
+      # Only high-confidence merges are applied; the rest wait in pending_merges
+      # for `python -m pipeline.resolve review`. A failure turns the run red.
       - name: Resolve organizations
         id: resolve
         continue-on-error: true
@@ -139,6 +202,8 @@ jobs:
         env:
           OUTCOME_USASPENDING: ${{ steps.usaspending.outcome }}
           OUTCOME_DOD_CONTRACTS: ${{ steps.dod_contracts.outcome }}
+          OUTCOME_SAM_OPPORTUNITIES: ${{ steps.sam_opportunities.outcome }}
+          OUTCOME_ANNOUNCED: ${{ steps.announced.outcome }}
           OUTCOME_CLASSIFIER: ${{ steps.classifier.outcome }}
           OUTCOME_RESOLVE: ${{ steps.resolve.outcome }}
           OUTCOME_SIGNALS: ${{ steps.signals.outcome }}
@@ -153,12 +218,14 @@ jobs:
           if-no-files-found: ignore
           retention-days: 90
 
-      # USAspending, the classifier and the signals refresh are required; DoD
-      # announcements and organization resolution are not.
+      # These are required. The sources that depend on other people's sites (war.gov,
+      # SAM.gov's file, the press) are not: their outcome is in the job summary.
       - name: Fail if a required step failed
         if: >-
           steps.usaspending.outcome == 'failure' || steps.classifier.outcome == 'failure'
+          || steps.recheck.outcome == 'failure' || steps.transactions.outcome == 'failure'
+          || steps.rules.outcome == 'failure' || steps.resolve.outcome == 'failure'
           || steps.signals.outcome == 'failure'
         run: |
-          echo "usaspending=${{ steps.usaspending.outcome }} classifier=${{ steps.classifier.outcome }} signals=${{ steps.signals.outcome }}"
+          echo "usaspending=${{ steps.usaspending.outcome }} classifier=${{ steps.classifier.outcome }} recheck=${{ steps.recheck.outcome }} transactions=${{ steps.transactions.outcome }} rules=${{ steps.rules.outcome }} resolve=${{ steps.resolve.outcome }} signals=${{ steps.signals.outcome }}"
           exit 1

@@ -54,6 +54,14 @@ function limits(d: Definitions): { lead: string; rest: string }[] {
       rest: `A change in dollars gets no percentage when the prior period is under ${dollars(d.min_baseline)}, and a change in solicitations gets none when the prior period had fewer than ${count(d.min_topic_baseline)}. Growth from almost nothing makes a large percentage that means little. When the record does not reach back a full prior period, no change is shown at all.`,
     },
     {
+      lead: "Other transaction agreements are missing.",
+      rest: "The Defense Department buys many prototypes, uncrewed aircraft among them, through agreements that are not contracts. USAspending does not publish them, so a company paid mostly that way looks smaller here than it is.",
+    },
+    {
+      lead: "Money counts for the company that was paid.",
+      rest: "Many small drones are bought through a distributor. Those dollars are the distributor's here, not the maker's.",
+    },
+    {
       lead: "There are no programs here.",
       rest: "The record knows companies, agencies, offices and solicitations. It cannot say which program an award belongs to.",
     },
@@ -99,6 +107,20 @@ async function Numbers() {
           {it.tables.length > 0 && <p className="mt-2.5 text-muted">Source tables: {it.tables.join(", ")}</p>}
         </section>
       ))}
+
+      {/* Not one of the API's figures: these contracts are in none of them. */}
+      <section id="announced" className="mt-8 scroll-mt-24 border-t border-line pt-6">
+        <h2 className="panel-title">Announced</h2>
+        <p className="reading mt-2 !text-[1.125rem]">
+          A contract the Defense Department, SAM.gov or the press has reported and USAspending has not published yet,
+          which takes about 90 days. Its value is what the announcement says: often a ceiling (&ldquo;up to&rdquo;), or
+          the size of one change to an older contract, and rarely money already obligated. So it is counted in no total,
+          rank or chart here. Once USAspending publishes the contract, it leaves the announced list and its obligations
+          count like any other. A change to an older contract, or a contract still unmatched, leaves after 150 days. Some announcements are read
+          from prose by a language model; the company, the value and the agency are kept only if the text states them,
+          and each row links to its source.
+        </p>
+      </section>
 
       <section id="limits" className="mt-14 scroll-mt-24 border-t border-line2 pt-8">
         <h2 className="text-[2rem] leading-tight">What these numbers cannot tell you</h2>

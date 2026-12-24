@@ -31,9 +31,9 @@ Signals handed to the agent with each pair:
   name_similarity  difflib ratio of the normalized canonical names
   name_prefix      one name is a token-prefix of the other
   alias_overlap    a name or alias of one equals a name or alias of the other
-  different_ueis   both rows have a UEI and they differ (strong "separate" hint;
-                   the pair is still sent, because a parent and its subsidiary
-                   look exactly like this and the agent should say so)
+  different_ueis   both rows have a UEI and they differ. Not proof of two
+                   companies: one company can register each of its sites. A
+                   parent and its subsidiary look like this too
   same_state       true/false when a state is known for both rows, else null.
                    Organizations have no address column; the only state we can
                    honestly derive is from DoD announcement extractions

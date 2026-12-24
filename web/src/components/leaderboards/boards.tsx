@@ -15,6 +15,7 @@ import {
   type AgencyRow,
   type Definitions,
   type EntrantRow,
+  forSolicitations,
   type FundingPage,
   type FundingRow,
   type Page,
@@ -456,7 +457,7 @@ const AGENCIES: Board<AgencyRow, Page<AgencyRow>> = {
     {
       key: "posted",
       head: "Solicitations",
-      hint: "Solicitations posted in the window",
+      hint: "Solicitations posted in a window of the same length, ending on the newest solicitation",
       sort: "posted",
       value: (r) => r.posted,
       num: true,
@@ -485,7 +486,7 @@ const TOPICS: Board<TopicRow, TopicPage> = {
   noPriorSort: { sort: "posted", order: "desc" },
   note: ({ page, record }) => (
     <>
-      Solicitations posted per category in {period(page)}
+      Solicitations posted per category in {period(forSolicitations(page))}
       {page.coverage.prior_complete && <> against {priorLabel(page.window_days)}</>}. Solicitations come before money,
       so this is the leading indicator.
       {page.coverage.prior_complete && (
@@ -496,7 +497,7 @@ const TOPICS: Board<TopicRow, TopicPage> = {
   empty: {
     title: "No solicitations on record",
     text: ({ page, record }) =>
-      `Categories would be ranked here by the solicitations posted in ${period(page)}.` +
+      `Categories would be ranked here by the solicitations posted in ${period(forSolicitations(page))}.` +
       (record.opportunities === 0 ? " No solicitation source is loaded yet." : ""),
   },
   // The API orders categories by their slug, and the page shows their names

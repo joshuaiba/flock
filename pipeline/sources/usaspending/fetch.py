@@ -34,6 +34,15 @@ Behavior verified against the live API (2026-11-09, 2026-12-05):
   reporting delay), so the most recent ~90 days are nearly empty. The nightly
   run looks back LOOKBACK_DAYS (180) and relies on idempotent upserts to pick
   up late records; a backfill passes a longer lookback.
+- `date_type: date_signed` matches the day an award was signed. Left out, the
+  start date is compared with the award's latest action and the end date with
+  its signing, so start = end = D matches the awards signed by D and changed
+  since (2026-12-24: 920 + 577 = the 1,497 with any action in the lookback).
+  Those are asked for too: a contract signed years ago that got money last
+  month would otherwise never be fetched, or keep the amount it had.
+- Other transaction agreements (OTAs) are not here. The type codes the API
+  accepts are contracts, IDVs, grants, loans and other assistance; it refuses
+  any for an OTA (2026-12-24).
 """
 
 from __future__ import annotations
@@ -49,9 +58,11 @@ log = logging.getLogger(__name__)
 SOURCE = "usaspending"
 URL = "https://api.usaspending.gov/api/v2/search/spending_by_award/"
 LOOKBACK_DAYS = 180
-SLICE_DAYS = 180  # one query covers at most this many days
+SLICE_DAYS = 180  # one keyword query for awards covers at most this many days
+WIDE_SLICE_DAYS = 366  # the other queries match far fewer rows a day
 PAGE_SIZE = 100
 RESULT_CAP = 10_000  # rows one query can return, however many match
+KEYWORD_BATCH = 25  # keywords per query, so a long list stays as quick as a short one
 RECIPIENT_BATCH = 8  # recipient names per query; the API refuses long lists
 CONTRACT_TYPE_CODES = ["A", "B", "C", "D"]  # BPA call, purchase order, delivery order, definitive
 # GWAC, IDC (and its three forms: requirements, IDIQ, definite quantity), FSS, BOA, BPA
@@ -94,22 +105,27 @@ class SliceTooLarge(RuntimeError):
 
 
 def build_request(
-    match: dict[str, list[str]], start: date, end: date, page: int, *, kind: str = "award"
+    match: dict[str, list[str]],
+    start: date,
+    end: date,
+    page: int,
+    *,
+    kind: str = "award",
+    signed: bool = True,
 ) -> dict:
     """One page of one query. `match` is {"keywords": [...]} or
-    {"recipient_search_text": [...]}; `kind` picks awards or vehicles."""
+    {"recipient_search_text": [...]}; `kind` picks awards or vehicles. With
+    `signed`, those signed from `start` to `end`; without, those signed by
+    `end` whose latest action is on or after `start`."""
+    period = {"start_date": start.isoformat(), "end_date": end.isoformat()}
+    if signed:
+        period["date_type"] = "date_signed"
     return {
         "filters": {
             "award_type_codes": TYPE_CODES[kind],
             "agencies": [{"type": "awarding", "tier": "toptier", "name": "Department of Defense"}],
             **match,
-            "time_period": [
-                {
-                    "start_date": start.isoformat(),
-                    "end_date": end.isoformat(),
-                    "date_type": "date_signed",
-                }
-            ],
+            "time_period": [period],
         },
         "fields": FIELDS,
         "limit": PAGE_SIZE,
@@ -138,10 +154,13 @@ def _pages(
     start: date,
     end: date,
     max_pages: int | None,
+    signed: bool,
 ) -> Iterator[dict]:
     page = 1
     while True:
-        resp = client.post(URL, json=build_request(match, start, end, page, kind=kind))
+        resp = client.post(
+            URL, json=build_request(match, start, end, page, kind=kind, signed=signed)
+        )
         resp.raise_for_status()
         body = resp.json()
         fetched_at = datetime.now(UTC).isoformat()
@@ -174,27 +193,37 @@ def fetch(
     vehicles: bool = True,
     today: date | None = None,
     lookback_days: int = LOOKBACK_DAYS,
+    carry_in: bool = True,
     max_pages: int | None = None,
 ) -> Iterator[dict]:
     """Yield raw snapshot lines: {fetched_at, page, window, kind, match, record}.
 
-    Awards first, then vehicles; for each, the keyword query and then the
-    recipient queries (RECIPIENT_BATCH names each), slice by slice from the
-    newest. A record matched twice is yielded twice: normalize() keeps the
+    Awards first, then vehicles; for each, the keyword queries (KEYWORD_BATCH
+    terms each) and then the recipient queries (RECIPIENT_BATCH names each),
+    slice by slice from the newest. With `carry_in`, last come the older ones
+    that changed since the lookback began (their `window` is that one day,
+    twice). A record matched twice is yielded twice: normalize() keeps the
     first."""
     end = today or date.today()
     start = end - timedelta(days=lookback_days)
-    names = list(recipients)
-    matches: list[dict[str, list[str]]] = [{"keywords": list(keywords)}] + [
-        {"recipient_search_text": names[i : i + RECIPIENT_BATCH]}
-        for i in range(0, len(names), RECIPIENT_BATCH)
+    matches: list[dict[str, list[str]]] = [
+        {field: list(terms[i : i + size])}
+        for field, terms, size in (
+            ("keywords", keywords, KEYWORD_BATCH),
+            ("recipient_search_text", recipients, RECIPIENT_BATCH),
+        )
+        for i in range(0, len(terms), size)
     ]
     for kind in ("award", "vehicle") if vehicles else ("award",):
         counts: dict[str, int] = {}
         for match in matches:
             by = next(iter(match))
-            for first, last in slices(start, end):
-                for line in _pages(client, match, kind, first, last, max_pages):
+            days = SLICE_DAYS if kind == "award" and by == "keywords" else WIDE_SLICE_DAYS
+            spans = [(first, last, True) for first, last in slices(start, end, days)]
+            if carry_in:
+                spans.append((start, start, False))
+            for first, last, signed in spans:
+                for line in _pages(client, match, kind, first, last, max_pages, signed):
                     counts[by] = counts.get(by, 0) + 1
                     yield line
         for by, n in counts.items():

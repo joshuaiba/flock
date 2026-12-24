@@ -1,33 +1,20 @@
-"""Announcement HTML -> paragraphs -> AwardRecords.
+"""Announcement HTML -> paragraphs.
 
 Page structure (div.body):
     <p style="text-align: center;"><strong>AIR FORCE</strong></p>   section header
     <p>Company, City, State, was awarded $X ... (FA1234-25-C-0001) ...  one award
     <p>*Small business</p>                                            footnote
 <p> tags are often left unclosed, so the parser treats each new <p> as the end
-of the previous one.
+of the previous one. What a paragraph says becomes an announced award in
+pipeline.sources.announced.normalize, the same as for a reprint of the page.
 """
 
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from datetime import date, datetime
-from decimal import Decimal
 from html import unescape
 from html.parser import HTMLParser
-
-from pipeline.extract.contract_announcement import ContractAnnouncement
-from pipeline.models import AwardRecord, OrgRef
-
-SOURCE = "dod_contracts"
-DOD = OrgRef(
-    source=SOURCE,
-    source_id="agency:DEPARTMENT OF DEFENSE",
-    canonical_name="Department of Defense",
-    kind="agency",
-    aliases=["Department of War"],
-)
 
 
 @dataclass
@@ -116,62 +103,3 @@ def page_meta(html: str) -> dict:
         if m:
             meta[prop] = unescape(m.group(1))
     return meta
-
-
-def _office(name: str | None, section: OrgRef | None) -> OrgRef | None:
-    if not name:
-        return None
-    return OrgRef(
-        source=SOURCE,
-        source_id=f"office:{name}",
-        canonical_name=name,
-        kind="office",
-        parent=section,
-    )
-
-
-def to_award(
-    *,
-    article_id: str,
-    url: str,
-    announced_on: date | None,
-    fetched_at: datetime,
-    paragraph: Paragraph,
-    extraction: ContractAnnouncement,
-    model: str,
-) -> AwardRecord:
-    section = (
-        OrgRef(
-            source=SOURCE,
-            source_id=f"agency:{paragraph.section}",
-            canonical_name=paragraph.section.title(),
-            kind="agency",
-            parent=DOD,
-        )
-        if paragraph.section
-        else DOD
-    )
-    awardees = [
-        OrgRef(
-            source=SOURCE,
-            source_id=f"company:{a.contractor}",
-            canonical_name=a.contractor,
-            kind="company",
-        )
-        for a in extraction.awardees
-    ]
-    return AwardRecord(
-        source=SOURCE,
-        source_id=f"{article_id}:{paragraph.index}",
-        fetched_at=fetched_at,
-        recipient=awardees[0] if len(awardees) == 1 else None,
-        awardees=awardees,
-        agency=_office(extraction.awarding_office, section) or section,
-        amount=Decimal(str(extraction.amount_usd)) if extraction.amount_usd is not None else None,
-        signed_at=announced_on,
-        description=extraction.description,
-        url=url,
-        raw_text=paragraph.text,
-        extraction=extraction.model_dump(mode="json"),
-        extraction_model=model,
-    )

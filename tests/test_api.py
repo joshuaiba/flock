@@ -63,12 +63,14 @@ def test_flows_add_up_and_exclude_untagged(seeded):
     assert body["totals"]["awards"] == len(body["awards"]) == n
     assert sum(c["dollars"] for c in body["companies"]) == pytest.approx(float(expected))
     assert sum(m["dollars"] for m in body["missions"]) == pytest.approx(float(expected))
-    # Flows join known parties, and each names the awards behind it.
+    # Flows join known parties, and each counts the awards behind it.
     ids = {x["id"] for group in ("agencies", "missions", "companies") for x in body[group]}
-    award_ids = {a["id"] for a in body["awards"]}
     for f in body["flows"]:
         assert f["source"] in ids and f["target"] in ids
-        assert f["award_ids"] and set(f["award_ids"]) <= award_ids
+        if f["kind"] == "agency-company":
+            pair = [a for a in body["awards"]
+                    if (a["agency"], a["company"]) == (f["source"], f["target"])]  # fmt: skip
+            assert f["awards"] == len(pair) > 0
     assert client.get("/api/flows", params={"window": "7d"}).status_code == 422
 
 
@@ -78,7 +80,7 @@ def test_flow_awards_link_to_their_source_records(seeded):
     assert body["awards"]
     for a in body["awards"]:
         assert a["url"].startswith("https://")
-        assert a["source"] and a["source_id"]
+        assert a["source"]
         assert a["missions"]
     assert [a["day"] for a in body["awards"]] == sorted(a["day"] for a in body["awards"])
 
@@ -208,7 +210,7 @@ def test_flows_carry_solicitations_and_what_answered_them(seeded):
     assert answered and all(s["awarded_on"] for s in answered)
     by_id = {a["id"]: a for a in body["awards"]}
     for s in answered:
-        assert all(by_id[i]["opportunity"] == s["id"] for i in s["award_ids"])
+        assert all(i in by_id for i in s["award_ids"])
     agencies = {a["id"] for a in body["agencies"]}
     assert all(s["agency"] in agencies for s in body["solicitations"])
 
@@ -365,3 +367,44 @@ def test_vehicles_are_listed_by_ceiling_and_counted_nowhere_else(seeded):
     assert [v["id"] for v in org["vehicles"]] == [top["id"]]
     assert org["vehicles"][0]["ceiling"] is None
     assert all(a["id"] != top["id"] for a in org["awards"])
+
+
+@pytest.fixture
+def modified(db):
+    """The seed with a third of its older awards paid in steps."""
+    seed.seed(db, modifications=True)
+    app.dependency_overrides[get_conn] = lambda: db
+    yield TestClient(app), db
+    app.dependency_overrides.clear()
+
+
+def test_flows_and_signals_agree_when_awards_are_paid_in_steps(modified):
+    client, db = modified
+    (n, taken_back) = db.execute(
+        "SELECT count(*), count(*) FILTER (WHERE amount < 0) FROM award_transactions"
+    ).fetchone()
+    assert n > 50 and taken_back > 0
+    late = 0
+    for key, days in (("30d", 30), ("90d", 90), ("1y", 365)):
+        flows = client.get("/api/flows", params={"window": key}).json()
+        over = client.get("/api/signals/overview", params={"window": days}).json()
+        assert flows["window"]["end"] == over["as_of"]
+        totals = flows["totals"]
+        assert totals["awards"] == over["awards"] == len(flows["awards"])
+        assert next(w["awards"] for w in flows["windows"] if w["key"] == key) == totals["awards"]
+        assert totals["dollars"] + totals["deobligated"] == pytest.approx(over["amount"])
+        assert over["money_by_family"]["total"] == pytest.approx(over["amount"])
+        for kind in ("agency-mission", "mission-company", "agency-company"):
+            assert _band_total(flows, kind) == pytest.approx(totals["dollars"])
+        assert all(b["dollars"] >= 0 for b in flows["flows"])
+        signed = dict(db.execute("SELECT id, signed_at FROM awards").fetchall())
+        for a in flows["awards"]:
+            assert str(signed[a["id"]]) <= a["day"] and a["day"] >= flows["window"]["start"]
+            late += str(signed[a["id"]]) < flows["window"]["start"]
+    assert late > 0, "an award signed before a window is in it when it was paid in it"
+    # Over everything on record, steps change nothing: each award is its amount.
+    every = client.get("/api/flows", params={"window": "all"}).json()
+    assert every["totals"]["dollars"] == pytest.approx(
+        client.get("/api/summary").json()["amount_total"]
+    )
+    assert every["totals"]["deobligated"] == 0

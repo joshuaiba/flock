@@ -83,7 +83,7 @@ def test_month_start_is_utc():
 def test_usage_by_agent_sums_tokens_and_prices_each_model(db):
     spend(db, "classifier", HAIKU, 1_000_000, 100_000)
     spend(db, "classifier", HAIKU, 1_000_000, 100_000, status="failed")  # spent all the same
-    spend(db, "classifier", "gemini:gemini-3.8-flash", 5_000_000, 5_000_000)  # priced at $0
+    spend(db, "classifier", "gemini:gemini-3.8-flash", 5_000_000, 5_000_000)
     spend(db, "resolver", SONNET, 100_000, 10_000, requests=4)
     spend(db, "resolver", "fake:test", 7, 3)  # no price
     spend(db, "resolver", HAIKU, 9_000_000, 0, at=NOW - timedelta(days=40))  # another month
@@ -96,12 +96,14 @@ def test_usage_by_agent_sums_tokens_and_prices_each_model(db):
         7_000_000,
         5_200_000,
     )
-    assert classifier["cost_usd"] == pytest.approx(2 * (0.10 + 0.05)) and not classifier["unpriced"]
+    gemini = costs.cost_usd("gemini:gemini-3.8-flash", 5_000_000, 5_000_000)
+    assert gemini > 0  # the stand-in for Claude counts toward the budget too
+    assert classifier["cost_usd"] == pytest.approx(0.30 + gemini) and not classifier["unpriced"]
     assert (resolver["runs"], resolver["requests"], resolver["input_tokens"]) == (2, 5, 100_007)
     assert resolver["cost_usd"] == pytest.approx(0.20 + 0.10)
     assert resolver["unpriced"] == ["fake:test"]
-    assert costs.total_usd(usage) == pytest.approx(0.60)
-    assert costs.month_to_date_usd(db, NOW) == pytest.approx(0.60)
+    assert costs.total_usd(usage) == pytest.approx(0.60 + gemini)
+    assert costs.month_to_date_usd(db, NOW) == pytest.approx(0.60 + gemini)
 
     # A window: only what started in [since, until).
     earlier = costs.usage_by_agent(db, NOW - timedelta(days=60), until=NOW - timedelta(days=30))

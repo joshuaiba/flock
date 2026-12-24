@@ -5,10 +5,10 @@ const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "
 /** $2.1B, $476.9K. Compact, for prose and labels. */
 export function money(n: number | null | undefined): string {
   if (n == null) return "—";
-  const a = Math.abs(n);
-  if (a >= 1e9) return `$${(n / 1e9).toFixed(1)}B`;
-  if (a >= 1e6) return `$${(n / 1e6).toFixed(1)}M`;
-  if (a >= 1e3) return `$${Math.round(n / 1e3)}K`;
+  if (n < 0) return `−${money(-n)}`; // more taken back than obligated
+  if (n >= 1e9) return `$${(n / 1e9).toFixed(1)}B`;
+  if (n >= 1e6) return `$${(n / 1e6).toFixed(1)}M`;
+  if (n >= 1e3) return `$${Math.round(n / 1e3)}K`;
   return `$${Math.round(n)}`;
 }
 
@@ -17,11 +17,11 @@ export function money(n: number | null | undefined): string {
  *  sentence or a short breakdown, where "$212.0M" would be noise. */
 export function moneyRound(n: number | null | undefined): string {
   if (n == null) return "—";
-  const a = Math.abs(n);
+  if (n < 0) return `−${moneyRound(-n)}`;
   // Each step starts where the one below would round up to 1,000.
-  const [unit, sign] = a >= 999.5e6 ? [1e9, "B"] : a >= 999.5e3 ? [1e6, "M"] : a >= 999.5 ? [1e3, "K"] : [1, ""];
+  const [unit, sign] = n >= 999.5e6 ? [1e9, "B"] : n >= 999.5e3 ? [1e6, "M"] : n >= 999.5 ? [1e3, "K"] : [1, ""];
   const v = n / unit;
-  const s = Math.abs(v) >= 9.95 || unit === 1 ? String(Math.round(v)) : v.toFixed(1).replace(/\.0$/, "");
+  const s = v >= 9.95 || unit === 1 ? String(Math.round(v)) : v.toFixed(1).replace(/\.0$/, "");
   return `$${s}${sign}`;
 }
 
@@ -41,6 +41,7 @@ export function andList(items: readonly string[]): string {
 /** $1,507,737. Exact, for tables. */
 export function dollars(n: number | null | undefined): string {
   if (n == null) return "—";
+  if (n < 0) return `−${dollars(-n)}`;
   return "$" + Math.round(n).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 }
 

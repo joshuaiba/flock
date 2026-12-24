@@ -31,6 +31,7 @@ from fastapi.testclient import TestClient
 from pipeline import signals as refresher
 from pipeline.api import queries, seed, signals
 from pipeline.api.app import app, get_conn
+from pipeline.sources.sam_opportunities import run
 
 ROOT = queries.taxonomy()["root"]
 
@@ -238,6 +239,7 @@ def test_every_response_says_when_and_from_what(world):
         assert body["window_days"] == 90
         assert body["sources"] and set(body["sources"]) <= {
             "awards",
+            "award_transactions",
             "opportunities",
             "taggings",
             "tags",
@@ -995,9 +997,135 @@ def test_definitions_cover_every_signal(world):
     assert d["as_of"] == str(date.fromisoformat(str(ids["today"])))
 
 
+def _pay(db, ids, key: str, *steps: tuple[int, int]) -> None:
+    """Give an award its actions: (days ago, dollars) each."""
+    db.execute("DELETE FROM award_transactions WHERE award_id = %s", (ids[key],))
+    for i, (age, amount) in enumerate(steps):
+        db.execute(
+            """INSERT INTO award_transactions (award_id, action_date, amount, source, source_id)
+               VALUES (%s, %s, %s, 'test', %s)""",
+            (ids[key], ids["today"] - timedelta(days=age), amount, f"{key}-{i}"),
+        )
+    db.commit()
+
+
+def _split_the_fixture(db, ids) -> None:
+    """Awards of the fixture, paid in steps (their amounts are unchanged):
+
+    d1  Delta    $300,000    signed T-200: $100,000 then, $250,000 at T-7 in
+                             two actions of one day, $50,000 back at T-4
+    c1  Charlie  $5,000,000  signed T-3, no actions loaded
+    a1  Alpha    $400,000    signed T-100: $600,000 then, $200,000 back at T-20
+    b1  Bravo    $20,000     signed T-120: actions explain $15,000 of it
+    """
+    _pay(db, ids, "d1", (200, 100_000), (7, 150_000), (7, 100_000), (4, -50_000))
+    _pay(db, ids, "a1", (100, 600_000), (30, 0), (20, -200_000))
+    _pay(db, ids, "b1", (120, 15_000))
+    refresher.refresh(db)
+
+
+def test_dollars_fall_on_the_day_they_were_obligated(world):
+    client, db, ids = world
+    _split_the_fixture(db, ids)
+    rows = {i["org"]["name"]: i for i in get(client, "funding")["items"]}
+    # Delta signed nothing in the window and is in it with what it was paid.
+    delta = rows["Delta"]
+    assert (delta["amount"], delta["awards"], delta["prev_awards"]) == (200_000, 1, 0)
+    # Alpha: $1M signed in the window, less $200,000 taken back from the older award.
+    alpha = rows["Alpha"]
+    assert (alpha["amount"], alpha["awards"]) == (800_000, 2)
+    assert (alpha["prev_amount"], alpha["prev_awards"]) == (600_000, 1)
+    # Not loaded, or not fully explained: the day it was signed, as before.
+    assert (rows["Charlie"]["amount"], rows["Charlie"]["awards"]) == (5_000_000, 1)
+    assert rows["Bravo"]["prev_amount"] == 20_000
+    assert [r["org"]["name"] for r in get(client, "funding")["items"]] == [
+        "Charlie",
+        "Alpha",
+        "Delta",
+        "Bravo",
+    ]
+
+    o = get(client, "overview")
+    assert o["amount"] == sum(r["amount"] for r in rows.values()) == 6_050_000
+    assert o["awards"] == 5
+    assert o["money_by_family"]["total"] == o["amount"]
+    assert sum(f["amount"] for f in o["money_by_family"]["items"]) == pytest.approx(o["amount"])
+    series = get(client, "categories/series")
+    assert sum(sum(c["series"]) for c in series["items"] if c["category"] == "uas") == 270_000
+
+
+def test_steps_never_change_an_award_s_lifetime_total(world):
+    client, db, ids = world
+    before = client.get("/api/summary").json()["amount_total"]
+    _split_the_fixture(db, ids)
+    assert client.get("/api/summary").json()["amount_total"] == before
+    off = db.execute(
+        """SELECT a.id FROM awards a
+           LEFT JOIN (SELECT award_id, sum(amount) AS paid FROM award_obligations GROUP BY 1) m
+             ON m.award_id = a.id
+           WHERE m.paid IS DISTINCT FROM a.amount"""
+    ).fetchall()
+    assert off == []
+
+
+def test_a_modification_is_not_a_new_award(world):
+    client, db, ids = world
+    before = [get(client, p) for p in ("new-entrants", "transitions")]
+    _split_the_fixture(db, ids)
+    assert [get(client, p)["items"] for p in ("new-entrants", "transitions")] == [
+        b["items"] for b in before
+    ]
+    signals_of = client.get(f"/api/signals/orgs/{ids['Delta']}").json()
+    assert signals_of["last_award_day"] == str(ids["today"] - timedelta(days=200))
+    assert signals_of["amount"] == 200_000
+
+
+def test_largest_awards_rank_by_what_was_obligated_in_the_window(world):
+    client, db, ids = world
+    _split_the_fixture(db, ids)
+    items = get(client, "largest-awards")["items"]
+    assert [(i["id"], i["amount"]) for i in items] == [
+        (ids["c1"], 5_000_000),
+        (ids["a2"], 1_000_000),
+        (ids["d1"], 200_000),
+        (ids["b2"], 50_000),
+        (ids["a1"], -200_000),
+    ]
+    paid_again = items[2]
+    assert paid_again["total"] == 300_000
+    assert paid_again["day"] == str(ids["today"] - timedelta(days=4))
+    assert paid_again["signed"] == str(ids["today"] - timedelta(days=200))
+
+
+def test_a_family_that_lost_money_has_no_share(world):
+    client, db, ids = world
+    _pay(db, ids, "d1", (200, 400_000), (2, -100_000))
+    refresher.refresh(db)
+    fam = {f["family"]: f for f in get(client, "overview", window=7)["money_by_family"]["items"]}
+    # The week: Charlie's $5M over maritime and aerial, Bravo's $50,000, Delta's -$100,000.
+    assert fam["aerial"]["amount"] == 2_450_000
+    uas, swarming = (next(t for t in fam["aerial"]["tags"] if t["tag"] == s)
+                     for s in ("uas", "swarming"))  # fmt: skip
+    assert (uas["amount"], uas["share"]) == (-50_000, 0)
+    assert swarming["share"] == 1
+
+
+def test_the_windows_end_on_a_modification_when_it_is_the_newest(world):
+    client, db, ids = world
+    # Everything signed long ago; one old award changed 40 days ago, and one
+    # carries an action dated after today.
+    db.execute("UPDATE awards SET signed_at = signed_at - 100")
+    _pay(db, ids, "d1", (300, 100_000), (40, 200_000))
+    _pay(db, ids, "a1", (200, 300_000), (-9, 100_000))
+    refresher.refresh(db, as_of=None)
+    assert get(client, "overview")["as_of"] == str(ids["today"] - timedelta(days=40))
+    month = get(client, "overview", window=30)
+    assert (month["amount"], month["awards"]) == (200_000, 1)
+
+
 def _stale_record(db, days: int = 94) -> date:
     """The seeded record, aged so its newest award is `days` days old: Nov 21
-    against Aug 19. Returns the day of the newest record."""
+    against Aug 19. Returns the day of the newest award."""
     seed.seed(db)
     db.execute(
         "UPDATE opportunities SET posted_at = posted_at - make_interval(days => %s),"
@@ -1011,13 +1139,68 @@ def _stale_record(db, days: int = 94) -> date:
         (days, days),
     )
     db.commit()
-    # The newest record: an award, or a solicitation posted after the last one.
     return db.execute(
-        "SELECT GREATEST("
-        " (SELECT max(signed_at) FROM awards"
-        " WHERE kind = 'award' AND source_id <> 'award-not-autonomy'),"
-        " (SELECT max(posted_at)::date FROM opportunities))"
+        "SELECT max(signed_at) FROM awards"
+        " WHERE kind = 'award' AND source_id <> 'award-not-autonomy'"
     ).fetchone()[0]
+
+
+def test_solicitations_have_windows_of_their_own(world):
+    """Awards run 90 days behind; solicitations do not. One posted today must
+    leave every award window alone, and be counted."""
+    client, db, ids = world
+    db.execute("UPDATE awards SET signed_at = signed_at - 90")
+    db.execute(
+        "UPDATE opportunities SET posted_at = posted_at - interval '90 days',"
+        " closes_at = closes_at - interval '90 days'"
+    )
+    db.commit()
+    refresher.refresh(db, as_of=None)
+    # Award figures only: posted, open and coverage of solicitations may move.
+    paths = [("funding", {}), ("momentum", {"direction": "all"}), ("new-entrants", {}),
+             ("largest-awards", {}), ("transitions", {}), ("categories/series", {})]  # fmt: skip
+    money = ("amount", "prev_amount", "awards", "prev_awards", "new_entrants", "money_by_family")
+
+    def award_figures():
+        out = []
+        for window in (7, 30, 90, 365):
+            o = get(client, "overview", window=window)
+            out.append([o["as_of"], *(o[k] for k in money)])
+            out += [get(client, p, window=window, **kw)["items"] for p, kw in paths]
+        flows = client.get("/api/flows", params={"window": "90d"}).json()
+        return [*out, flows["window"], flows["windows"], flows["totals"]]
+
+    before = award_figures()
+    newest_award = str(ids["today"] - timedelta(days=93))
+    assert before[0][0] == newest_award and before[-3]["end"] == newest_award
+    assert get(client, "overview")["amount"] > 0
+    assert get(client, "topics", window=30)["solicitations_as_of"] == str(
+        ids["today"] - timedelta(days=110)
+    )
+
+    add_opp(db, ids, "today", "Air Force", 0, closes=-30, slugs=["uas"])
+    add_opp(db, ids, "typo", "Air Force", -400, slugs=["uas"])  # dated after today
+    db.commit()
+    refresher.refresh(db, as_of=None)
+    assert award_figures() == before
+
+    o = get(client, "overview", window=30)
+    assert (o["as_of"], o["solicitations_as_of"]) == (newest_award, str(ids["today"]))
+    assert (o["posted"], o["prev_posted"], o["open_solicitations"]) == (1, 0, 1)
+    topics = get(client, "topics", window=30)
+    assert [(t["category"], t["posted"]) for t in topics["items"]] == [("uas", 1)]
+    assert topics["items"][0]["series"][-1] == 1
+    assert topics["series_start"] == str(ids["today"] - timedelta(days=59))
+    force = next(a for a in get(client, "agencies", window=30, sort="posted")["items"])
+    assert (force["org"]["name"], force["posted"]) == ("Air Force", 1)
+    digest = client.get("/api/digest").json()
+    assert (digest["through"], digest["solicitations_through"]) == (
+        newest_award,
+        str(ids["today"]),
+    )
+    assert [d["title"] for d in digest["opened"]] == ["today"]
+    # What the SAM.gov loader looks at before it lets solicitations in.
+    assert run.windows_follow_solicitations(db) is False
 
 
 def test_windows_end_on_the_newest_record_not_on_the_refresh_day(db):
@@ -1095,11 +1278,9 @@ def test_one_future_dated_record_does_not_empty_a_stale_record_s_windows(db):
     )
     db.commit()
     (newest,) = db.execute(
-        "SELECT GREATEST("
-        " (SELECT max(signed_at) FROM awards"
-        "  WHERE kind = 'award' AND source_id <> 'award-not-autonomy'"
-        "  AND signed_at <= current_date),"
-        " (SELECT max(posted_at)::date FROM opportunities WHERE posted_at::date <= current_date))"
+        "SELECT max(signed_at) FROM awards"
+        " WHERE kind = 'award' AND source_id <> 'award-not-autonomy'"
+        " AND signed_at <= current_date"
     ).fetchone()
     assert newest <= latest
     refresher.refresh(db, as_of=None)

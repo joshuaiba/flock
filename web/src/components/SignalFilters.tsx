@@ -11,14 +11,15 @@ import { LinkWait } from "./LinkWait";
  *  leaderboards. The state lives in the URL (`?window=90&tag=maritime`), so a
  *  view can be shared; `params` are the page's other query values to keep.
  *
- *  A window ends on the newest award on record, not today, so the buttons
- *  carry that day after them: "30 days · 90 days · 1 year, to Aug 19".
- *  `asOf` is that day. */
+ *  A window ends on the newest day an award was signed or paid, not today, so
+ *  the buttons carry that day after them: "30 days · 90 days · 1 year, to Aug
+ *  19". `asOf` is that day; `of` says which record it is the end of. */
 export function SignalFilters({
   basePath,
   window: current,
   tag,
   asOf,
+  of = "award",
   params = {},
   showTag = true,
   className = "",
@@ -27,6 +28,7 @@ export function SignalFilters({
   window: number;
   tag: string | null;
   asOf: string;
+  of?: "award" | "solicitation";
   params?: Record<string, string | undefined>;
   showTag?: boolean;
   className?: string;
@@ -60,7 +62,14 @@ export function SignalFilters({
           </Link>
         ))}
       </div>
-      <span className="whitespace-nowrap text-muted" title="The windows end on the newest award on record">
+      <span
+        className="whitespace-nowrap text-muted"
+        title={
+          of === "award"
+            ? "The windows end on the newest day on record that an award was signed or paid"
+            : "The windows end on the newest solicitation on record"
+        }
+      >
         to {endDay(asOf)}
       </span>
       {showTag && (

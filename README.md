@@ -58,7 +58,9 @@ classifier, then entity resolution. See
 | Source | What | Notes |
 | --- | --- | --- |
 | `usaspending` | DoD contract awards, and the contract vehicles they are ordered under, matched two ways from `config/keywords.yaml`: by keyword in the award's text, and by recipient for a watchlist of companies whose business is autonomy | No key. DoD data is published ~90 days after signing, so we look back 180 days nightly and let idempotent upserts pick up late records. See [What is fetched from USAspending](#what-is-fetched-from-usaspending). |
-| `dod_contracts` | Daily DoD contract announcements (≥ $7.5M), split into paragraphs and extracted with `llm.extract` | New days are found via the war.gov RSS feed. Article pages return 403 (Akamai) to non-browser clients, so pages come from (1) a polite direct fetch, (2) Bright Data Web Unlocker **only if** `BRIGHTDATA_API_KEY` + `BRIGHTDATA_ZONE` are set, or (3) HTML saved from a browser into `data/inbox/dod_contracts/`. The raw paragraph is stored next to its extraction (`awards.raw_text`, `awards.extraction`). |
+| `dod_contracts` | Daily DoD contract announcements (≥ $7.5M), split into paragraphs and extracted with `llm.extract` | New days are found via the war.gov RSS feed. Article pages return 403 (Akamai) to non-browser clients, so pages come from (1) a polite direct fetch, (2) Bright Data Web Unlocker **only if** `BRIGHTDATA_API_KEY` + `BRIGHTDATA_ZONE` are set, or (3) HTML saved from a browser into `data/inbox/dod_contracts/`. What it finds are announced awards (below), never `awards` rows. |
+| `sam_opportunities` | Solicitations and award notices from SAM.gov's daily public file | No key and no quota. Solicitations go to `opportunities`; award notices are announced awards (below). |
+| `announced` | Contracts as they are announced: DoD's daily list as ClearanceJobs reprints it, the defense press and company feeds (`config/announcements.yaml`), read with one LLM call per item | Months ahead of USAspending. Each outlet's robots.txt is checked on every run. Only facts, a short quote and the link are stored. |
 
 ### What is fetched from USAspending
 
@@ -89,8 +91,34 @@ all. Three things fix that:
   names more than about twenty recipients, so the watchlist is asked eight
   names at a time.
 
+- **Program names.** The primes' uncrewed work is reached by the names of the
+  programs ("MQ-25 EMD", "COYOTE INTERCEPTORS"), each checked for noise.
+- **Every action, with its own date** (`award_transactions`, `migrations/011`).
+  An award's amount is a running total. Dated by the day it was signed, money
+  added this month to a 2019 contract counted in 2019. Each modification is now
+  fetched for the awards the classifier kept, and a window counts what was
+  obligated inside it, net of money taken back. Older contracts that changed
+  within the lookback are read again.
+
+**Not on USAspending:** other transaction agreements (OTAs), through which much
+of the newest work is bought. Its API has no code for them. Companies paid
+mainly that way look smaller here than they are, and so do those whose drones
+are sold by a distributor, which is the recipient on record.
+
 A backfill is a manual run of the nightly workflow with a long lookback; see
 [Scheduled runs](#scheduled-runs).
+
+### Announced awards
+
+USAspending publishes Defense contracts about 90 days after they are signed.
+Until then the site lists what was announced (`announced_awards`,
+`migrations/013`; "Just announced" on the Forum and on company pages). An
+announced value is usually a ceiling, not money paid, so these are kept out of
+`awards` and are in **no** total or ranking. The company, value and agency must
+appear in the source's own text. Reports of one contract are joined by contract
+number, then by company, agency, value and date, and an item leaves the list
+once USAspending has the award. NSA and other intelligence agencies publish
+next to nothing.
 
 ### Fetching policy
 
@@ -248,17 +276,16 @@ The views are refreshed by `python -m pipeline.signals`, the last step of the
 nightly workflow. The Forum, the entity pages and the field report's weekly
 figures read the same views, so those pages cannot disagree. The API server
 does not refresh them: after loading data by hand, run the refresh. Their
-windows end on the day of the newest record too (`migrations/008`), so the
-Forum's "90 days" and the graph's are the same days.
+windows end on the newest day an award was signed or changed, so the Forum's
+"90 days" and the graph's are the same days. Solicitations are current while
+awards run about 90 days behind, so solicitation figures have windows of their
+own, ending on the newest solicitation (`migrations/011`).
 
 Things to know:
 
 - **Path to production is a text heuristic.** The schema has no stage column,
   so stages are read from award descriptions ("Phase I", "Phase II",
   production wording). See `_stage_of` in `pipeline/api/queries.py`.
-- **No source loads solicitations yet.** The `opportunities` table is only
-  filled by the sample data, so with real data the site shows awards only
-  until a solicitation source is added.
 - **The art is built from packs that are not in this repo.**
   `web/public/art/` holds the resized `.webp` files the site serves, in
   three folders: `on-dark/` (light lines, for the dark page), `on-light/` (ink
@@ -394,6 +421,13 @@ proposed again on the next run.
    stripped), or when one name is the other plus a division, the way DoD
    announcements write "Lockheed Martin Corp., Missiles and Fire Control".
    `--limit` caps the pairs per run.
+   Before the agent, **rules** (`rules.py`) merge rows that carry the same
+   legal name when something else ties them: a shared parent or address on
+   USAspending, or a name on the watchlist. One company often holds a UEI per
+   site. A subsidiary with a name of its own (Insitu, Arcturus) is not merged
+   into its owner, which would credit the owner with contracts won before it
+   bought the company; it gets a `part_of` link. `python -m pipeline.resolve
+   rules --dry-run` prints the plan.
 2. **The agent** (`agent.py`) gets one pair and four read-only tools:
    `lookup_sam_entity` (SAM.gov: legal name, DBA, CAGE, address, parents),
    `search_usaspending_recipient` (parent/child links, former names),
@@ -560,14 +594,16 @@ against recorded fixtures in `tests/fixtures/`.
 ## Scheduled runs
 
 `.github/workflows/nightly.yml` runs daily at 09:00 UTC (and on manual
-dispatch): migrate → USAspending → DoD announcements → classifier → vehicle
-ceilings → resolve → signals.
+dispatch): migrate → USAspending → DoD announcements → SAM.gov notices →
+announced awards → award context → classifier → recheck → transactions →
+vehicle ceilings → resolve → signals.
 It writes a job summary with new-row counts per step, table totals, and a
 resolution section (runs, merges, pending, tokens, failed runs), and uploads
-`data/raw/` as a 90-day artifact. USAspending and the classifier are
-required. The DoD step is non-blocking because its pages are usually 403.
-The resolve step is non-blocking too: it is new and SAM.gov access is
-optional.
+`data/raw/` as a 90-day artifact. The run fails when
+USAspending, the classifier, the recheck, transactions, resolve or signals
+does. An LLM step fails if its key is refused or every call failed; it first
+turns to the other provider if that one has a key (`LLM_FALLBACK`). War.gov,
+SAM.gov's file and the press are not required.
 
 **Backfilling.** A manual dispatch takes inputs, all optional:
 
@@ -578,11 +614,14 @@ optional.
 | `classify_workers` | 1 | Classifier processes side by side. Model calls are the slow part; 8 makes a pass of tens of thousands take about an hour. |
 | `llm_min_interval` | `LLM_MIN_INTERVAL`, or 1 | Seconds between one process's model calls. 0.2 for a backfill. |
 | `vehicle_limit` | 500 | Vehicles whose ceilings are looked up this run. |
+| `catch_up` | off | 120 days of announcements and solicitations, a full recheck of old verdicts, and a rules merge that may overrule the agent's own "different". Run it apart from a long `lookback_days`: together they can pass GitHub's six hours. |
 
 The classifier does not start once the month's estimated spend has reached
 `MONTHLY_LLM_BUDGET_USD`; whatever a pass did not reach is still a candidate
-on the next run, nightly or manual. A changed description or recipient name is judged again; nothing else
-is.
+on the next run, nightly or manual. An award whose own words change is judged
+again; a merged or renamed recipient does not trigger it. The recheck looks
+again, largest first, at verdicts given before the classifier was shown what
+an award was ordered under.
 
 Repository **secrets**:
 
@@ -603,6 +642,7 @@ Optional repository **variables**:
 | `EXTRACT_MODEL` | `anthropic:claude-haiku-5-5` | Model for extraction and the classifier, as `<provider>:<model>` |
 | `RESOLVE_MODEL` | `anthropic:claude-sonnet-5-5` | Model for the resolver agent |
 | `LLM_MIN_INTERVAL` | `1.0` | Seconds between LLM calls |
+| `LLM_FALLBACK` | `true` | Use the other provider when the chosen one refuses its key or runs out of credit |
 | `MONTHLY_LLM_BUDGET_USD` | `90` | Estimated spend per UTC month at which the LLM steps are skipped |
 | `RESOLVE_LIMIT` | `25` | Max organization pairs sent to the resolver per night |
 | `SAM_DAILY_QUOTA` | `10` | SAM.gov requests allowed per UTC day: 10 for a personal key with no role, 1000 with a role or a system account |

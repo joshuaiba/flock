@@ -8,7 +8,9 @@ models:
   # Anthropic list prices for prompts up to 100K tokens; ours are far smaller.
   anthropic:claude-haiku-5-5: {input: 0.10, output: 0.50}
   anthropic:claude-sonnet-5-5: {input: 2.00, output: 10.00}
-  # Gemini is the fallback and is billed to a different account than the
-  # Anthropic credit the budget protects, so it counts as $0. Put its real
-  # rates here if Gemini runs should count toward the budget as well.
-  gemini:gemini-3.8-flash: {input: 0.00, output: 0.00}
+  # Gemini stands in when the Claude key is missing or rejected
+  # (pipeline/extract/llm.py). It is billed to a different account, but it is
+  # real money, so it counts toward the budget. These are the prices from
+  # January 1, 2027; until then it costs half (0.75 / 3.75), so December's
+  # estimates run high. Output includes thinking tokens.
+  gemini:gemini-3.8-flash: {input: 1.50, output: 7.50}
