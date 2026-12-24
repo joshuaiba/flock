@@ -10,11 +10,11 @@ import psycopg
 MIGRATIONS_DIR = Path(__file__).resolve().parent.parent / "migrations"
 
 
-def connect(dsn: str | None = None) -> psycopg.Connection:
+def connect(dsn: str | None = None, **options) -> psycopg.Connection:
     dsn = dsn or os.environ.get("DATABASE_URL")
     if not dsn:
         raise RuntimeError("DATABASE_URL is not set")
-    return psycopg.connect(dsn)
+    return psycopg.connect(dsn, **options)
 
 
 def migrate(conn: psycopg.Connection, migrations_dir: Path = MIGRATIONS_DIR) -> list[str]:

@@ -19,6 +19,7 @@ import pytest
 from pydantic_ai import models
 
 from pipeline.agents import settings as agent_settings
+from pipeline.api import cache
 from pipeline.db import migrate
 
 models.ALLOW_MODEL_REQUESTS = False
@@ -40,6 +41,16 @@ def isolated_settings(monkeypatch):
     agent_settings.reset_settings()
     yield
     agent_settings.reset_settings()
+
+
+@pytest.fixture(autouse=True)
+def no_response_cache(monkeypatch):
+    """Every request in a test is computed: tests change the data between two
+    identical ones. The cache's own tests (test_api_cache.py) give it room."""
+    cache.clear()
+    monkeypatch.setattr(cache, "MAX_ENTRIES", 0)
+    yield
+    cache.clear()
 
 
 @pytest.fixture(scope="session")

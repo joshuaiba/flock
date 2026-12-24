@@ -4,6 +4,9 @@
 
 Only GET routes exist, and every connection is opened read-only, so nothing
 here can write to the database. Merge review and undo stay in the CLI.
+
+This module is what a serverless instance imports on a cold start: keep the
+pipeline's heavy packages (pydantic-ai, anthropic, httpx) out of its imports.
 """
 
 from __future__ import annotations
@@ -12,15 +15,25 @@ from typing import Annotated
 
 import psycopg
 from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi.responses import PlainTextResponse
 
 from pipeline.api import flows as flow_queries
 from pipeline.api import queries, signals, windows
-from pipeline.api.signals import get_conn
+from pipeline.api.cache import CacheMiddleware
+from pipeline.api.conn import get_conn
 
 app = FastAPI(title="flock", docs_url="/api/docs", openapi_url="/api/openapi.json")
-app.include_router(signals.router)
+app.add_middleware(CacheMiddleware)
 
 Conn = Annotated[psycopg.Connection, Depends(get_conn)]
+
+
+@app.exception_handler(Exception)
+def server_error(request, exc) -> PlainTextResponse:
+    """FastAPI's own 500, which is sent from outside the middleware, plus the header."""
+    return PlainTextResponse(
+        "Internal Server Error", status_code=500, headers={"Cache-Control": "no-store"}
+    )
 
 
 @app.get("/api/summary")
@@ -78,3 +91,8 @@ def search(conn: Conn, q: Annotated[str, Query(max_length=100)] = "") -> list[di
 @app.get("/api/digest")
 def digest(conn: Conn) -> dict:
     return queries.digest(conn)
+
+
+# Last: FastAPI prepares an included router's routes on the first request that
+# gets as far as it, so on a cold start the routes above do not pay for these.
+app.include_router(signals.router)

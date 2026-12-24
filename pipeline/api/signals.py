@@ -23,7 +23,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from psycopg.rows import dict_row
 from pydantic import BaseModel
 
-from pipeline import db
+from pipeline.api.conn import get_conn
 from pipeline.api.queries import families, family_of, taxonomy
 
 WINDOWS = (7, 30, 90, 365)
@@ -480,15 +480,6 @@ class Definitions(BaseModel):
 # ---------------------------------------------------------------- plumbing
 
 
-def get_conn():
-    conn = db.connect()
-    conn.read_only = True
-    try:
-        yield conn
-    finally:
-        conn.close()
-
-
 Conn = Annotated[psycopg.Connection, Depends(get_conn)]
 Window = Annotated[int, Query(description="Window in days: 7, 30, 90 or 365.")]
 Tag = Annotated[str | None, Query(description="Category slug from /api/tags.")]
@@ -527,9 +518,12 @@ def _envelope(
     basis: Literal["awards", "solicitations"] = "awards",
 ) -> dict:
     """`basis` says which record `coverage.prior_complete` is judged from."""
-    meta = _rows(conn, "SELECT * FROM signal_meta")[0]
+    meta = _rows(
+        conn,
+        "SELECT m.*, (SELECT min(day) FROM signal_opportunities) AS first_opp FROM signal_meta m",
+    )[0]
     first = meta["first_award_day"]
-    first_opp = _rows(conn, "SELECT min(day) AS d FROM signal_opportunities")[0]["d"]
+    first_opp = meta["first_opp"]
     prior_starts = meta["as_of"] - timedelta(days=2 * window - 1)
     awards_ok = first is not None and first <= prior_starts
     opps_ok = first_opp is not None and first_opp <= prior_starts
@@ -580,7 +574,9 @@ PATH_SQL = """(
 )"""
 
 
-def _series(conn: psycopg.Connection, window: int, column: str) -> tuple[dict, date, float]:
+def _series(
+    conn: psycopg.Connection, window: int, as_of: date, column: str
+) -> tuple[dict, date, float]:
     """`column` of signal_daily per category, in SERIES_BUCKETS equal buckets
     that span the prior and the current period. Returns ({slug: [values]},
     first day covered, days per bucket)."""
@@ -588,7 +584,7 @@ def _series(conn: psycopg.Connection, window: int, column: str) -> tuple[dict, d
         conn,
         f"""
         SELECT d.slice, ((d.day - (w.prev_after + 1)) * %(n)s / (2 * w.window_days)) AS bucket,
-               sum(d.{column}) AS value, min(w.prev_after + 1) AS start
+               sum(d.{column}) AS value
         FROM signal_daily d JOIN signal_windows w ON w.window_days = %(w)s
         WHERE d.slice <> '' AND d.day > w.prev_after AND d.day <= w.as_of
         GROUP BY d.slice, bucket
@@ -599,7 +595,6 @@ def _series(conn: psycopg.Connection, window: int, column: str) -> tuple[dict, d
     out: dict[str, list] = {}
     for r in rows:
         out.setdefault(r["slice"], [0] * SERIES_BUCKETS)[r["bucket"]] = r["value"]
-    as_of = _rows(conn, "SELECT as_of FROM signal_meta")[0]["as_of"]
     start = as_of - timedelta(days=2 * window - 1)
     return out, start, 2 * window / SERIES_BUCKETS
 
@@ -1111,7 +1106,8 @@ def topics(
         """,
         w=window,
     )
-    series, start, bucket_days = _series(conn, window, "posted")
+    env = _envelope(conn, window, None, OPP_TABLES, basis="solicitations")
+    series, start, bucket_days = _series(conn, window, env["as_of"], "posted")
     items = [
         TopicRow(
             category=r["slice"],
@@ -1131,7 +1127,7 @@ def topics(
         for r in rows
     ]
     return TopicPage(
-        **_envelope(conn, window, None, OPP_TABLES, basis="solicitations"),
+        **env,
         total=len(items),
         limit=limit,
         offset=offset,
@@ -1307,7 +1303,8 @@ def category_series(conn: Conn, window: Window = 90) -> CategorySeries:
     """Signal 1 over time: award dollars per category in equal buckets across
     the prior and current period, largest category first."""
     _check(window, None)
-    series, start, bucket_days = _series(conn, window, "amount")
+    env = _envelope(conn, window, None, AWARD_TABLES)
+    series, start, bucket_days = _series(conn, window, env["as_of"], "amount")
     rows = _rows(
         conn,
         """SELECT slice, amount, awards, prev_amount, delta, pct FROM signal_funding
@@ -1316,7 +1313,7 @@ def category_series(conn: Conn, window: Window = 90) -> CategorySeries:
         w=window,
     )
     return CategorySeries(
-        **_envelope(conn, window, None, AWARD_TABLES),
+        **env,
         bucket_days=bucket_days,
         series_start=start,
         items=[

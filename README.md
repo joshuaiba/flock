@@ -228,6 +228,12 @@ top-level rewrite; the `/api` rewrite in `next.config.ts` is only for local
 `pnpm dev`. Set `DATABASE_URL` in the project's environment variables for the
 API. `vercel dev` runs both services together the same way.
 
+The data changes once a night, so successful answers are cached
+(`pipeline/api/cache.py`): 5 minutes in the browser, and up to 4 hours (never
+past midnight UTC) in Vercel's CDN and in the memory of a warm instance. New
+data therefore shows up within about 4 hours of the nightly run, at the latest
+on the first visit after 5. To show it at once, redeploy.
+
 ### Signals
 
 `migrations/007_signals.sql` adds computed metrics as materialized views:
